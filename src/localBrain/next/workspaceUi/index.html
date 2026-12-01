@@ -1,0 +1,44 @@
+
+<!doctype html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>香香 · Owner 工作區</title><link rel="stylesheet" href="/demo/workspace/style.css">
+<script src="/demo/workspace/app.js" defer></script><script src="/demo/workspace/work.js" defer></script>
+</head>
+<body>
+<header class="trial-top"><div><h1>香香</h1><p>本機對話及工作</p></div>
+<button id="unload">卸載推理模型</button></header>
+<main class="trial-grid">
+  <aside><button id="new-chat">＋ 新對話</button><nav id="chats" aria-label="對話"></nav><p class="phase6b-link"><a href="#work-area">工作與經驗</a></p>
+  <a href="/demo">返回香香</a></aside>
+  <section class="trial-chat">
+    <div class="trial-settings">
+      <label>模式 <select id="mode">
+        <option value="9b">Qwen3.5 9B · Ollama</option>
+        <option value="flash">Flash-Next IQ3_S · Strata</option>
+      </select></label>
+    </div>
+    <div id="status" role="status" aria-live="polite"></div>
+    <div id="timeline" aria-live="polite"><p>開一個新對話，輸入想問嘅嘢。回覆會顯示模型及記憶來源。</p></div>
+    <form id="message"><label for="query">訊息</label><textarea id="query" maxlength="1800" rows="3" required></textarea>
+      <button id="send">送出</button></form>
+  </section>
+  <section id="work-area" class="trial-chat" aria-labelledby="work-heading">
+    <h2 id="work-heading">工作與經驗</h2>
+    <form id="work-form">
+      <label>工作類型<select id="work-family"><option value="finance">財務分析</option><option value="spreadsheet">Excel 報表</option><option value="inventory">庫存及生產規劃</option><option value="documents">文件整理</option><option value="multi">多步驟工具任務</option></select></label>
+      <label>工作要求<textarea id="work-query" rows="3" maxlength="1500" required></textarea></label>
+      <label>Owner 指導或更正<textarea id="work-guidance" rows="2" maxlength="500"></textarea></label>
+      <label>上次失敗工作編號（如有）<input id="work-retry" maxlength="36"></label>
+      <label>來源檔案<input id="work-files" type="file" multiple accept=".csv,.xlsx,.pdf"></label>
+      <button id="work-submit">建立工作</button><button id="work-stop" type="button" hidden>停止工作</button>
+    </form>
+    <p id="work-status" role="status"></p><div id="work-result"></div>
+    <section id="work-lessons"><h3>工作經驗</h3><button id="work-refresh">讀取經驗</button><div id="work-list"></div>
+      <div id="work-approval" hidden><p id="work-preview"></p><button id="work-confirm">確認呢次變更</button><button id="work-cancel">取消</button></div>
+    </section>
+  </section>
+</main>
+</body>
+</html>

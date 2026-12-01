@@ -246,6 +246,14 @@
       try{var response=await root.fetch('/api/v1/demo/version',{credentials:'same-origin',cache:'no-store',signal:AbortSignal.timeout(7000)});if(!response.ok)throw Error('version_unavailable');var version=await response.json();if(version.ok!==true||!/^[a-f0-9]{12}$/.test(version.build||'')||busy()||callbacks.state().active!==conversation||msg.value.length>20000)throw Error('update_unavailable');preserveFormal(conversation);root.location.reload()}catch(_){notice.textContent=t('client.updateUnavailable');updating=false;button.disabled=false;callbacks.refresh()}
     })
 
+    if(root.XiangxiangPhase1&&root.location.protocol==='http:'&&root.location.hostname==='127.0.0.1'){
+      root.fetch('/api/v1/demo/workspace/status',{credentials:'same-origin',cache:'no-store',redirect:'error'})
+        .then(function(res){return res.ok?res.json():null}).then(function(value){
+          if(!value?.ready)return
+          var link=doc.createElement('a');link.href='/demo/workspace';link.textContent=t('phase1.workspace')
+          doc.getElementById('sidebar')?.append(link)
+        }).catch(function(){})
+    }
     var experimentalFormalSnapshot=null
     if(root.XiangxiangPhase1)root.XiangxiangPhase1.mount(doc,{
       original:t('phase1.original'),flash:t('phase1.flash'),alternate:t('phase1.alternate'),

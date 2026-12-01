@@ -217,7 +217,7 @@ function setMemoryReceipt(res,state) {
   res.locals ||= {};res.locals.memoryReceipt=state
   if(!res.headersSent)res.setHeader('X-Memory-Receipt',state)
 }
-function createDemoRouter ({ dailyDialogue = null, getAdapterFn = getAdapterForLane, processIntakeFn = processIntake, conversationStore = INERT_CONVERSATION_STORE, errandStoreFn = null, operatingManager = null, memoryJournal = null, mailChat = null, liveContext = null, sevenShiftsReport = null, hrRechecks = null, developmentPlan = null, codeDiagnosis = null, codeRepair = null, chatWork = null, chatTasks = null, taskPlanner = null, taskDialogue = null, schedulerChat = null, procurementChat = null, capabilityGaps = null, publicCompletion = require('../topics/publicAnswerFollowups').createService(), imageAdapterFn = selection => {
+function createDemoRouter ({ workspaceGateway = null, dailyDialogue = null, getAdapterFn = getAdapterForLane, processIntakeFn = processIntake, conversationStore = INERT_CONVERSATION_STORE, errandStoreFn = null, operatingManager = null, memoryJournal = null, mailChat = null, liveContext = null, sevenShiftsReport = null, hrRechecks = null, developmentPlan = null, codeDiagnosis = null, codeRepair = null, chatWork = null, chatTasks = null, taskPlanner = null, taskDialogue = null, schedulerChat = null, procurementChat = null, capabilityGaps = null, publicCompletion = require('../topics/publicAnswerFollowups').createService(), imageAdapterFn = selection => {
   if (process.env.CHAT_BACKEND !== 'codex-subscription') throw Error('image_chat_unavailable')
   return new (require('../adapters/CodexSubscriptionAdapter').CodexSubscriptionAdapter)(selection)
 }, modelCenter = null, planningRevision = require('../governance/bootCommit').BOOT_COMMIT, modelsFn = async () => new (require('../adapters/CodexSubscriptionAdapter').CodexSubscriptionAdapter)().models() } = {}) {
@@ -447,6 +447,8 @@ function createDemoRouter ({ dailyDialogue = null, getAdapterFn = getAdapterForL
   try { experiment=require('../localBrain/next/experiment').configured() }
   catch (_) { /* A missing experiment spool must leave the original chat available. */ }
   require('../localBrain/next/experimentRoute').register(router,demoGuard,ownerSessionIdOf,experiment)
+  require('../localBrain/next/workspaceRoute').registerWorkspace(router, demoGuard, ownerSessionIdOf,
+    require('../localBrain/next/workspace').configured(workspaceGateway))
   router.get('/demo', demoGuard, (req, res) => {
     res.type('html').send(DEMO_HTML)
   })

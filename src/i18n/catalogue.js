@@ -39,6 +39,7 @@
  */
 const CATALOGUE = Object.freeze({
   'phase1.original': { zh: "Qwen3.5 9B · Ollama · 原有架構", en: "Qwen3.5 9B · Ollama · Standard" },
+  'phase1.workspace': { zh: "Owner 工作區", en: "Owner workspace" },
   'phase1.flash': { zh: "Flash-Next IQ3_S · Strata · 實驗", en: "Flash-Next IQ3_S · Strata · Experimental" },
   'phase1.alternate': { zh: "Qwen3.8 27B · Ollama · 實驗", en: "Qwen3.8 27B · Ollama · Experimental" },
   'phase1.picker': { zh: "本機聊天模型", en: "Local chat model" },

@@ -7,6 +7,22 @@ function child(code){
  assert.equal(result.status,0,result.stderr+'\n'+result.stdout);return result.stdout
 }
 
+test('the canonical child fence refuses a backup capacity policy changed after installation',()=>{
+ assert.match(child(`const assert=require('node:assert/strict'),fs=require('node:fs'),path=require('node:path'),cp=require('node:child_process');
+ const read=fs.readFileSync,policy=path.resolve('scripts/memory/backupManifestLimits.json');
+ let starts=0;cp.spawn=()=>{starts++;return{fixture:true}};
+ const fence=require('./src/localBrain/productionFence').install();
+ try {
+  const argv=['-B','-X','utf8',path.resolve('scripts/memory/backupStructured.py'),'backup-and-verify','C:/Aroma/hindsight-runtime/backups/memory-00000000-0000-4000-8000-000000000001.json'];
+  const python='C:/Aroma/hindsight-runtime/Scripts/python.exe';
+  assert.deepEqual(cp.spawn(python,argv),{fixture:true});
+  fs.readFileSync=(file,...args)=>typeof file==='string'&&path.resolve(file)===policy?Buffer.from('{}'):read.call(fs,file,...args);
+  assert.throws(()=>cp.spawn(python,argv),/local_cloud_inference_forbidden/);
+  assert.equal(starts,1);
+ } finally { fs.readFileSync=read;fence() }
+ console.log('BACKUP_POLICY_PIN_PASSED')`),/BACKUP_POLICY_PIN_PASSED/)
+})
+
 test('local runtime canonical storage traverses the real default transport and both fences',()=>{
  assert.match(child(`const assert=require('node:assert/strict');let sent=0;
  global.fetch=async(url,init)=>{sent++;assert.equal(url,'http://127.0.0.1:8091/memory-store');assert.equal(init.redirect,'error');assert.equal(init.headers.authorization,'Bearer '+'a'.repeat(64));assert.deepEqual(JSON.parse(init.body),{op:'health'});return Response.json({result:{state:'connected',database:'disposable-fixture'}})};

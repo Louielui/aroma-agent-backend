@@ -116,3 +116,20 @@ credential exclusions and destination ACLs retain their existing meaning.
 Isolated synthetic tests validate this change and preserve the interrupted
 scheduled evidence. Fresh real backup and isolated restore evidence is
 required for deployment readiness.
+
+## Bounded compact manifest growth
+
+The backup writer and native readiness verifier share one checked-in policy.
+Format 1 retains its 131,072-entry and 16 MiB envelope. Format 2 permits up to
+163,840 entries and 24 MiB. When the original envelope is insufficient, the
+writer uses the existing compact rows and retains every path and SHA-256. The
+entry and byte ceilings apply independently. Long path names can reach the
+byte ceiling before the entry ceiling.
+
+The source inventory refuses an over-count backup before creating its staging
+directory or taking the database snapshot. The writer checks the count again
+before sealing. The receiver checks the actual envelope bytes and entry count
+before verifying all archived objects and restored files. The aggregate 512 MiB
+asset ceiling, 240-second worker deadline, bounded worker pool, four-table
+readback, and original proof expiry continue to apply. The local production
+child-process boundary pins the shared policy with the existing Python source.

@@ -1,6 +1,6 @@
 'use strict'
 const test=require('node:test'),assert=require('node:assert/strict'),fs=require('node:fs'),path=require('node:path'),os=require('node:os'),crypto=require('node:crypto')
-const {validateReadiness,canonical}=require('./readiness'),hash=s=>crypto.createHash('sha256').update(s).digest('hex')
+const {validateReadiness,canonical,manifestFileEntries}=require('./readiness'),hash=s=>crypto.createHash('sha256').update(s).digest('hex')
 function fixture(t){
  const root=fs.mkdtempSync(path.join(os.tmpdir(),'promotion-ready-'));t.after(()=>fs.rmSync(root,{recursive:true,force:true}));const id=crypto.randomUUID(),directory=path.join(root,'readiness',id),bundle=path.join(root,'backups','bundle'),restore=path.join(root,'backups','isolated'),contents='{"fixture":true}',bytes=Buffer.from(contents),file='conversations/example.json',canonicalBytes=Buffer.from('{"snapshot":"fixture only"}'),counts={records:1,audit:1,principals:0,access_audit:0},snapshotHash='d'.repeat(64)
  fs.mkdirSync(path.join(bundle,'objects'),{recursive:true});fs.mkdirSync(path.join(restore,'data','conversations'),{recursive:true});fs.mkdirSync(directory,{recursive:true})
@@ -90,9 +90,10 @@ test('an Owner-authorized current-size manifest verifies all 40349 assets includ
 })
 
 test('manifest byte and entry ceilings fail closed while other evidence keeps its two MB ceiling',async t=>{
- for(const kind of ['manifest','entries','request','worker','baselines']){
+ for(const kind of ['manifest','legacy_bytes','entries','request','worker','baselines']){
   const f=fixture(t)
-  if(kind==='manifest')fs.writeFileSync(path.join(f.bundle,'manifest.json'),' '.repeat(16*1024*1024+1))
+  if(kind==='manifest')fs.writeFileSync(path.join(f.bundle,'manifest.json'),' '.repeat(24*1024*1024+1))
+  if(kind==='legacy_bytes')reseal(f,m=>{m.padding=' '.repeat(16*1024*1024)})
   if(kind==='entries'){
    // Keep this below the byte ceiling so it specifically exercises entry count.
    reseal(f,(m,w)=>{m.files=Array.from({length:131073},()=>({path:'x',bytes:0,sha256:'d'.repeat(64)}));w.filesRestored.files=m.files.length})
@@ -103,8 +104,17 @@ test('manifest byte and entry ceilings fail closed while other evidence keeps it
    const name=kind==='worker'?'backup-worker.json':'memory-baselines.json',bytes=' '.repeat(2000001);fs.writeFileSync(path.join(f.directory,name),bytes)
    f.request[kind==='worker'?'backupReceiptHash':'baselineFileHash']=hash(bytes);fs.writeFileSync(path.join(f.directory,'request.json'),JSON.stringify(f.request))
   }
-  await assert.rejects(validateReadiness(f.options,f.deps),kind==='manifest'||kind==='entries'?/readiness_manifest_limit/:/readiness_evidence_unavailable/)
+  await assert.rejects(validateReadiness(f.options,f.deps),['manifest','legacy_bytes','entries'].includes(kind)?/readiness_manifest_limit/:/readiness_evidence_unavailable/)
  }
+})
+
+test('compact recovery accepts 163840 rows and refuses one additional row',()=>{
+ const row=['local-brain/00000000-0000-4000-8000-000000000001.json','d'.repeat(64),120]
+ const files=Array.from({length:163840},()=>row)
+ const manifest={format:2,files}
+ assert.equal(manifestFileEntries(manifest).length,163840)
+ files.push(row)
+ assert.throws(()=>manifestFileEntries(manifest),/readiness_manifest_limit/)
 })
 
 test('current scheduled backup size verifies all 75412 assets and rejects last-file damage',async t=>{
