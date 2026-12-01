@@ -2552,8 +2552,13 @@ async function runIntakePipeline (message, adapter, history, opts, requestId) {
 
   const initialTerminalMode = (distilled && typeof distilled.mode === 'string') ? distilled.mode : null
   const initialIsAsk = initialTerminalMode === 'ask'
+  // The inline draft contract admitted only supplied Owner text and formatting
+  // constraints. A plain draft reply has no external fact or work to authorize.
+  const settledInlineDraft = inlineDraft && !opts.ownerInvestigation && canFocusDraftReply() &&
+    initialTerminalMode === 'chat' && !distilled.nextRead && !distilled.answerPlan && !distilled.decision &&
+    (!distilled.tasks || distilled.tasks.length === 0)
 
-  const initialFinalGate = !simpleFastPath && !capabilityReadSettled && interactionMode === 'chat' && distilled && !distilled.nextRead &&
+  const initialFinalGate = !simpleFastPath && !settledInlineDraft && !capabilityReadSettled && interactionMode === 'chat' && distilled && !distilled.nextRead &&
     a4SemanticRoutingEnabled(process.env) && initialTerminalMode !== 'commit'
 
   /**

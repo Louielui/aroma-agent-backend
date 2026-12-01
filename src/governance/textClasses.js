@@ -87,6 +87,10 @@ const FILE_CLASS = Object.freeze({
   'localBrain/next/dialogue.js': CLASS.MODEL, // Lightweight prompt and synthetic evidence, including replies retained in context.
   'localBrain/next/view.html': CLASS.INTERFACE, // Standalone trial labels.
   'localBrain/next/view.js': CLASS.INTERFACE, // Standalone trial feedback.
+  'localBrain/next/workspaceRuntime.js': CLASS.INTERFACE, // Initial visible conversation title only.
+  'localBrain/next/workspaceUi/app.js': CLASS.INTERFACE,
+  'localBrain/next/workspaceUi/index.html': CLASS.INTERFACE,
+  'localBrain/next/workspaceUi/work.js': CLASS.INTERFACE,
   'actions/procurementContract.js': CLASS.MATCHING, // Fixed Owner intent guards; never translated.
   'core/codeDiagnosis/chat.js': CLASS.MATCHING, // Bounded command and constraint admission, never display copy.
   'actions/procurementChat.js': CLASS.INTERFACE, // Owner result/proposal presentation; exact intent guards stay in the contract.
