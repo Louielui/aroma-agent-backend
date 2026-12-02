@@ -28,7 +28,7 @@ function turnElement(turn) {
   return element
 }
 async function listChats() {
-  const { chats } = await api('chats')
+  const { chats } = await api('/chats')
   el('chats').replaceChildren(...chats.map(row => {
     const button = node('button', row.label)
     button.setAttribute('aria-current', String(row.id === chat))
@@ -37,7 +37,7 @@ async function listChats() {
   }))
 }
 async function openChat(id) {
-  const row = await api('chats/' + id)
+  const row = await api('/chats/' + id)
   chat = row.id
   el('timeline').replaceChildren(...row.timeline.map(turnElement))
   if (!row.timeline.length) el('timeline').append(node('p', '呢個係獨立新對話。相關記憶會附上來源。'))
