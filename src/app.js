@@ -807,8 +807,9 @@ function createApp (options = {}) {
   // ── Middleware ────────────────────────────────────────────────────────────────
   const ordinaryJson = express.json({ limit: '50kb' }), imageJson = require('./chat/imageBodyParser').createImageBodyParser()
   const operatorJson = express.json({ limit: '3mb' })
+  const workspaceJson = express.json({ limit: '3mb' })
   app.use('/api/v1/browser-operator', requireServiceToken, (req,res,next)=>req.headers.origin?res.status(403).json({error:'native_broker_required'}):next())
-  app.use((req, res, next) => (req.path === '/api/v1/browser-operator' ? operatorJson : req.path === '/api/v1/demo/image-intake' ? imageJson : ordinaryJson)(req, res, next))
+  app.use((req, res, next) => (req.path === '/api/v1/browser-operator' ? operatorJson : req.path === '/api/v1/demo/image-intake' ? imageJson : req.path === '/api/v1/demo/workspace/work/request' ? workspaceJson : ordinaryJson)(req, res, next))
   app.use(express.urlencoded({ extended: false }))
 
   // ── OWNER AUTHENTICATION ──────────────────────────────────────────────────────
@@ -1323,6 +1324,7 @@ function createApp (options = {}) {
   app.use(require('./capabilities/gapRoutes').createGapRouter({service:capabilityGaps}))
   if(localBrain)app.use('/api/v1/demo/intake',requireOwner,require('./localBrain/productionStream').middleware({dataDir:require('./store/dataDir').resolveDataDir()}))
   app.use(createDemoRouter({
+    workspaceGateway: governedMemory?.gateway,
     ...(localBrain?{getAdapterFn:()=>localBrain.provider,modelsFn:brainCatalogue,
       dailyDialogue:localBrain.dailyDialogue}:{}),
     processIntakeFn: require('./intake/readTask').createIntakeHandler({task:readTask,fallback:(message,adapter,history,context)=>require('./intake/intakeService').processIntake(message,adapter,history,{...context,...(localBrain?{memoryClient,readLocalPublic:localBrain.readPublic,latencySink:require('./localBrain/productionStream').pipelineTiming}:{} )})}),

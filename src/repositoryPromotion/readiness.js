@@ -1,14 +1,15 @@
 'use strict'
 const fs=require('node:fs'),path=require('node:path'),crypto=require('node:crypto')
 const {SHA}=require('./policy')
-const MANIFEST_BYTES=16*1024*1024,MANIFEST_FILES=131072,RECOVERY_BYTES=512*1024*1024
+const manifestLimits=require('../../scripts/memory/backupManifestLimits.json')
+const RECOVERY_BYTES=512*1024*1024
 const BACKUP_VALIDITY_MS=86400000,BACKUP_DEADLINE_MS=240000
 const TABLES=['records','audit','principals','access_audit']
 const TRACE_PATH=/^local-brain\/[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}\.json$/
 const hash=value=>crypto.createHash('sha256').update(value).digest('hex')
 const canonical=value=>JSON.stringify(Array.isArray(value)?value.map(v=>JSON.parse(canonical(v))):value&&typeof value==='object'?Object.fromEntries(Object.keys(value).sort().map(k=>[k,JSON.parse(canonical(value[k]))])):value)
 function inside(root,file){const relative=path.relative(path.resolve(root),path.resolve(file));if(!relative||relative.startsWith('..')||path.isAbsolute(relative)||fs.realpathSync(file).toLowerCase()!==path.resolve(file).toLowerCase())throw Error('readiness_path_unconfirmed')}
-function json(file,max=2000000,limitReason='readiness_evidence_unavailable'){
+function json(file,max=2000000,limitReason='readiness_evidence_unavailable',verify){
  const stat=fs.lstatSync(file)
  if(!stat.isFile()||stat.isSymbolicLink()||stat.nlink!==1)throw Error('readiness_evidence_unavailable')
  if(stat.size>max)throw Error(limitReason)
@@ -21,7 +22,9 @@ function json(file,max=2000000,limitReason='readiness_evidence_unavailable'){
   while(length<bytes.length&&(count=fs.readSync(fd,bytes,length,bytes.length-length,length))>0)length+=count
   const after=fs.fstatSync(fd)
   if(length!==stat.size||after.size!==stat.size||after.mtimeMs!==stat.mtimeMs||after.ctimeMs!==stat.ctimeMs||after.nlink!==1)throw Error('readiness_evidence_changed')
-  return JSON.parse(bytes.subarray(0,length).toString('utf8'))
+  const value=JSON.parse(bytes.subarray(0,length).toString('utf8'))
+  if(verify)verify(value,length)
+  return value
  }finally{fs.closeSync(fd)}
 }
 async function fileHash(file,zeroFilled=false){
@@ -55,9 +58,12 @@ function confirmTables(worker,manifest){
 }
 function manifestFileEntries(manifest){
  if(!manifest||typeof manifest!=='object'||!Array.isArray(manifest.files))throw Error('backup_restore_proof_unconfirmed')
- if(manifest.files.length>MANIFEST_FILES)throw Error('readiness_manifest_limit')
- if(manifest.format===undefined||manifest.format===1)return manifest.files
+ if(manifest.format===undefined||manifest.format===1){
+  if(manifest.files.length>manifestLimits.legacy.entries)throw Error('readiness_manifest_limit')
+  return manifest.files
+ }
  if(manifest.format!==2)throw Error('backup_restore_proof_unconfirmed')
+ if(manifest.files.length>manifestLimits.compact.entries)throw Error('readiness_manifest_limit')
  return manifest.files.map(row=>{
   if(!Array.isArray(row)||(row.length!==3&&row.length!==4)||(row.length===4&&row[3]!=='zero_filled_trace'))throw Error('backup_restore_proof_unconfirmed')
   const [path,sha256,bytes,contentState]=row
@@ -73,7 +79,9 @@ async function validateReadiness({artifacts,readinessId,commit,tree},dependencie
  if(await fileHash(workerFile)!==request.backupReceiptHash||await fileHash(baselineFile)!==request.baselineFileHash)throw Error('readiness_evidence_changed')
  const worker=json(workerFile),baselines=json(baselineFile),backupRoot=dependencies.backupRoot||'C:/Aroma/hindsight-runtime/backups'
  const bundle=path.dirname(worker.path),manifestFile=path.join(bundle,'manifest.json');inside(backupRoot,manifestFile);inside(backupRoot,worker.path)
- const sealed=json(manifestFile,MANIFEST_BYTES,'readiness_manifest_limit'),manifest=sealed?.manifest
+ const sealed=json(manifestFile,manifestLimits.compact.bytes,'readiness_manifest_limit',(value,length)=>{
+  if(value?.manifest?.format!==2&&length>manifestLimits.legacy.bytes)throw Error('readiness_manifest_limit')
+ }),manifest=sealed?.manifest
  const entries=manifestFileEntries(manifest)
  let recoveryBytes=0
  for(const entry of entries){

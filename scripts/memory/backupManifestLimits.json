@@ -1,0 +1,4 @@
+{
+  "legacy": { "entries": 131072, "bytes": 16777216 },
+  "compact": { "entries": 163840, "bytes": 25165824 }
+}

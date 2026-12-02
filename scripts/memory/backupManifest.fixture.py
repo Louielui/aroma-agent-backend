@@ -29,6 +29,19 @@ legacy_bytes = legacy_manifest.stat().st_size
 assert json.loads(legacy_manifest.read_bytes())["manifest"]["format"] == 1
 assert recovery.verify_recovery(legacy)["files"] == 41
 
+original_limit = recovery.MAX_MANIFEST_FILES
+recovery.MAX_MANIFEST_FILES = 40
+over_count = root / "over-count"
+try:
+    recovery.stage_recovery(over_count, data)
+except ValueError as error:
+    assert str(error) == "recovery_manifest_limit"
+    assert not over_count.exists()
+else:
+    raise AssertionError("over_count_created_staging")
+finally:
+    recovery.MAX_MANIFEST_FILES = original_limit
+
 recovery.MAX_MANIFEST_BYTES = legacy_bytes - 500
 compact = root / "compact"
 saved, verified = recovery.finish_recovery_for_restore(recovery.stage_recovery(compact, data), source)

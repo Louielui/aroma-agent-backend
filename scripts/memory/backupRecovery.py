@@ -12,13 +12,17 @@ import sqlite3
 import threading
 from collections import deque
 from concurrent.futures import ThreadPoolExecutor
+from itertools import islice
 from typing import NamedTuple
 
 DIRECTORIES = ("memory-outbox", "memory-capture", "memory-consolidation", "conversations", "local-brain")
 FILES = ("company-access.json", "model-center-local.json", "memory-local-index/memory.sqlite")
 MAX_BYTES = 512 * 1024 * 1024
-MAX_MANIFEST_BYTES = 16 * 1024 * 1024
-MAX_MANIFEST_FILES = 131072
+MANIFEST_LIMITS = json.loads(pathlib.Path(__file__).with_name("backupManifestLimits.json").read_text(encoding="utf-8"))
+MAX_MANIFEST_BYTES = MANIFEST_LIMITS["compact"]["bytes"]
+MAX_MANIFEST_FILES = MANIFEST_LIMITS["compact"]["entries"]
+LEGACY_MANIFEST_BYTES = MANIFEST_LIMITS["legacy"]["bytes"]
+LEGACY_MANIFEST_FILES = MANIFEST_LIMITS["legacy"]["entries"]
 ZERO_FILLED_TRACE = "zero_filled_trace"
 TRACE_PATH = re.compile(r"local-brain/[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}\.json")
 
@@ -100,9 +104,10 @@ def encode_recovery_manifest(manifest):
         digest = hashlib.sha256(encoded).hexdigest()
         return b'{"manifest":' + encoded + b',"sha256":"' + digest.encode("ascii") + b'"}', digest
 
-    content, digest = seal(manifest)
-    if len(content) <= MAX_MANIFEST_BYTES:
-        return content, digest
+    if len(manifest["files"]) <= LEGACY_MANIFEST_FILES:
+        content, digest = seal(manifest)
+        if len(content) <= min(LEGACY_MANIFEST_BYTES, MAX_MANIFEST_BYTES):
+            return content, digest
     # Format 2 keeps the same names, digests, byte sizes, and optional trace
     # marker while omitting the repeated property names from every file row.
     rows = []
@@ -122,7 +127,8 @@ def manifest_file_entries(manifest):
     files = manifest.get("files")
     if type(version) is not int or version not in (1, 2) or not isinstance(files, list):
         raise ValueError("recovery_manifest_invalid")
-    if len(files) > MAX_MANIFEST_FILES:
+    limit = min(LEGACY_MANIFEST_FILES, MAX_MANIFEST_FILES) if version == 1 else MAX_MANIFEST_FILES
+    if len(files) > limit:
         raise ValueError("recovery_manifest_limit")
     if version == 1:
         return files
@@ -200,14 +206,33 @@ def asset_path(value):
     raise ValueError("invalid_recovery_path")
 
 
+def recovery_inventory(data):
+    paths = []
+    components = {}
+    for name in DIRECTORIES + FILES:
+        source = data / name
+        present = source.exists()
+        components[name] = "captured" if present else "absent"
+        if not present:
+            continue
+        remaining = MAX_MANIFEST_FILES - len(paths)
+        candidates = source.rglob("*.json") if name in DIRECTORIES else (source,)
+        batch = list(islice(candidates, remaining + 1))
+        if len(batch) > remaining:
+            raise ValueError("recovery_manifest_limit")
+        paths.extend(sorted(batch))
+    return paths, components
+
+
 def stage_recovery(destination, data_root):
     target = pathlib.Path(destination).resolve()
     data = pathlib.Path(data_root).resolve()
+    paths, components = recovery_inventory(data)
     private_directory(target)
     objects = target / "objects"
     objects.mkdir(mode=0o700)
     manifest = {"format": 1, "kind": "xiangxiang-memory-recovery", "startedAt": at(),
-                "files": [], "components": {}, "credentials": "excluded_reauthorize_on_new_machine",
+                "files": [], "components": components, "credentials": "excluded_reauthorize_on_new_machine",
                 "hindsight": "derived_index_rebuild_from_canonical_scoped_records",
                 "consistency": "file_assets_captured_before_repeatable_read_database_snapshot"}
     total = 0
@@ -259,14 +284,8 @@ def stage_recovery(destination, data_root):
         return {"path": relative, "sha256": digest, "bytes": len(content), **trace_marker}
 
     with RecoveryIO(on_result=manifest["files"].append) as captures:
-        for name in DIRECTORIES + FILES:
-            source = data / name
-            manifest["components"][name] = "captured" if source.exists() else "absent"
-            if not source.exists():
-                continue
-            paths = sorted(source.rglob("*.json")) if name in DIRECTORIES else [source]
-            for file in paths:
-                captures.submit(capture, file)
+        for file in paths:
+            captures.submit(capture, file)
     return {"directory": str(target), "manifest": manifest}
 
 
@@ -305,6 +324,8 @@ def read_bundle_metadata(target):
     manifest_bytes = read_manifest_bytes(target)
     sealed = json.loads(manifest_bytes.decode("utf-8"))
     manifest = sealed["manifest"]
+    if manifest.get("format") == 1 and len(manifest_bytes) > LEGACY_MANIFEST_BYTES:
+        raise ValueError("recovery_manifest_limit")
     if manifest.get("kind") != "xiangxiang-memory-recovery" or \
             hashlib.sha256(encode(manifest).encode("utf-8")).hexdigest() != sealed.get("sha256"):
         raise ValueError("recovery_manifest_invalid")
