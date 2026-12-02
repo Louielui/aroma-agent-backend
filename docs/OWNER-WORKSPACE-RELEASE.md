@@ -76,3 +76,31 @@ Heartbeat contents are written in place, preserving the protected DACL and
 identity. An unexpected replacement stops the companion. The next Owner
 startup validates existing slots and creates a missing slot with the protected
 DACL set at creation.
+
+The unified chat candidate also accepts `ownerWorkspace.cjs resume <candidate> <deployment>`
+in a regular Owner terminal. The command verifies the deployment evidence and
+chooses active recovery on an already approved boot or standby when no activation
+marker exists. A marker left by a prior boot requires the same native `recover`
+procedure. Native `enable` still uses fresh evidence when starting a new boot.
+
+Run the explicit `resume <candidate> <deployment>` once to save the exact
+release-receipt binding in private Owner state. Subsequent `resume` commands
+verify that receipt, the current Git tree and the running service boot again.
+The terminal prints the native recovery or enable command when it is required.
+
+## Original chat cutover
+
+Stage the v2 package with `scripts/localBrain/workspaceAssets.cjs` into a new
+directory. The builder verifies every v1 asset before copying and verifies the
+complete derived inventory afterwards. Bind the new asset inventory to the
+reviewed release. The companion expects the approved v2 package at
+`C:/Aroma/local-brain-runtime/owner-workspace-v2/assets`. Retain v1 for
+rollback. Enable the original chat's local selector through the approved
+service configuration using `XIANGXIANG_UNIFIED_CHAT=on`. The classic mode
+continues to use its existing history and controls.
+
+Live answer previews are limited to visible answer content, authenticated on
+the local relay, and rendered as plain text until the final receipt verifies.
+Stopping an in-flight turn invalidates its attempt, discards partial output
+and preserves the input draft. Worker jobs have their own stop and approval
+flow. Computer operations and external dispatch stay proposal-only.

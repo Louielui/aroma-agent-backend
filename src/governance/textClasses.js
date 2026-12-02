@@ -85,6 +85,7 @@ const FILE_CLASS = Object.freeze({
   'localBrain/server.js': CLASS.INTERFACE, // Isolated host status and model catalogue labels.
   'localBrain/view.html': CLASS.INTERFACE, // Local acceptance interface, no prompt or permission text parsing.
   'localBrain/next/dialogue.js': CLASS.MODEL, // Lightweight prompt and synthetic evidence, including replies retained in context.
+  'localBrain/next/embeddedChat.js': CLASS.INTERFACE, // Owner-facing transport outcomes.
   'localBrain/next/view.html': CLASS.INTERFACE, // Standalone trial labels.
   'localBrain/next/view.js': CLASS.INTERFACE, // Standalone trial feedback.
   'localBrain/next/workspaceRuntime.js': CLASS.INTERFACE, // Initial visible conversation title only.
@@ -139,6 +140,7 @@ const FILE_CLASS = Object.freeze({
   'modelCenter/client.js': CLASS.INTERFACE,
   'modelCenter/routes.js': CLASS.INTERFACE,
   'demo/assets/topics.js': CLASS.INTERFACE,
+  'demo/assets/unifiedChat.js': CLASS.INTERFACE,
   'topics/publicAnswerFollowups.js': CLASS.INTERFACE, // Host receipt presentation; no input matching or model prompts.
   'topics/evidenceFollowups.js': CLASS.INTERFACE, // Receipt-bound note presentation, never input matching.
   'topics/followupIntent.js': CLASS.MATCHING, // Bounded bilingual request matching must not be translated.

@@ -38,7 +38,7 @@ async function runWorkspaceCompanion({ link, marker, stamp, preparation, savePro
     finally { checking = false }
   }, 4000)
   try {
-    await link.serve(async (frame, signal) => {
+    await link.serve(async (frame, signal, onProgress) => {
       if (isProbe(frame.action)) return probe(frame)
       if (!active()) throw Error('workspace_disabled')
       // This is reached only after the marker is set and the private worker
@@ -48,7 +48,7 @@ async function runWorkspaceCompanion({ link, marker, stamp, preparation, savePro
       const opened = await runtime
       signal.throwIfAborted()
       if (!active()) throw Error('workspace_disabled')
-      return opened.handle(frame, signal)
+      return opened.handle(frame, signal, onProgress)
     }, abort, { peer, allow, lockPath, onClose: close,
       heartbeat: () => {
         if (active()) { reachedActive = true; return { mode: 'active' } }

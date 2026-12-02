@@ -8,9 +8,9 @@ const { startProbeWatcher } = require('./workspacePreflight')
 const { OWNER } = require('../../memory/governed')
 
 function grounding(gateway) {
-  return async query => {
+  return async (query, { references } = {}) => {
     if (!gateway) throw Error('workspace_memory_unavailable')
-    const matches = await gateway.recall(OWNER, query, { scope: 'private:owner' })
+    const matches = await gateway.recall(OWNER, query, { scope: 'private:owner', ...(references?.length ? { references } : {}) })
     const hits = []
     for (const hit of matches) {
       if (hits.length === 4) break
@@ -34,12 +34,12 @@ function createWorkspaceAccess({ boot, bootedAt, marker, link, gateway }) {
   }
   return { active, recall: grounding(gateway), ready: () => {
     try { return active() && link().ready() } catch { return false }
-  }, request(frame, signal) {
+  }, request(frame, signal, options) {
     if (!active() || isProbe(frame.action)) throw Error('workspace_disabled')
     // The formal route admits only the global Owner session. Keep this
     // principal's workspace stable when the browser session is renewed.
     const scope = createHash('sha256').update('owner-workspace-v1\nprivate:owner').digest('hex')
-    return link().request({ ...frame, scope }, signal)
+    return link().request({ ...frame, scope }, signal, options)
   } }
 }
 

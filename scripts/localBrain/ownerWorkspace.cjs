@@ -3,7 +3,7 @@
 const fs = require('node:fs')
 const path = require('node:path')
 const os = require('node:os')
-const { randomBytes, createHash } = require('node:crypto')
+const { randomBytes, randomUUID } = require('node:crypto')
 const { execFileSync } = require('node:child_process')
 const { createInterface } = require('node:readline/promises')
 const { DatabaseSync } = require('node:sqlite')
@@ -12,35 +12,16 @@ const { openLink } = require('../../src/localBrain/next/workspaceLink')
 const { createWorkspaceRuntime } = require('../../src/localBrain/next/workspaceRuntime')
 const { binding } = require('../../src/localBrain/next/workspacePreflight')
 const { runWorkspaceCompanion } = require('../../src/localBrain/next/workspaceCompanion')
-const { readDeploymentEvidence, verifyDeployment } = require('../repository/phase1Owner.cjs')
+const { readEvidence, readDeploymentEvidence, verifyDeployment } = require('../repository/phase1Owner.cjs')
+const { SHA, ID } = require('../../src/repositoryPromotion/phase1Operation')
 const { health } = require('../../src/repositoryPromotion/runtime')
 const { command } = require('../../src/repositoryPromotion/repository')
 const { promotionDirectory } = require('../../src/repositoryPromotion/paths')
 
-const ROOT = 'C:/Aroma/local-brain-runtime/owner-workspace-v1/assets'
+const { checkedAssets, assetManifest } = require('./workspaceAssets.cjs')
+const ROOT = 'C:/Aroma/local-brain-runtime/owner-workspace-v2/assets'
 const OWNER = 'C:/Users/louis'
 const HERE = path.resolve(__dirname, '../..')
-const sha = bytes => createHash('sha256').update(bytes).digest('hex')
-
-function checkedAssets(root, manifest) {
-  directory(root)
-  function inventory(dir) {
-    return fs.readdirSync(dir, { withFileTypes: true }).flatMap(entry => {
-      const file = path.join(dir, entry.name)
-      const stat = fs.lstatSync(file)
-      if (entry.isSymbolicLink() || fs.realpathSync(file).toLowerCase() !== file.toLowerCase()) throw Error('workspace_asset_redirected')
-      if (stat.isDirectory()) return inventory(file)
-      if (!stat.isFile() || stat.nlink !== 1) throw Error('workspace_asset_redirected')
-      return [path.relative(root, file).replaceAll('\\', '/')]
-    })
-  }
-  const found = inventory(path.resolve(root)).sort()
-  if (JSON.stringify(found) !== JSON.stringify(manifest.map(entry => entry.path))) throw Error('workspace_asset_inventory_changed')
-  for (const entry of manifest) {
-    const bytes = fs.readFileSync(path.join(root, entry.path))
-    if (entry.bytes !== bytes.length || entry.sha256 !== sha(bytes)) throw Error('workspace_asset_hash_changed')
-  }
-}
 
 function privateState(root) {
   directory(root)
@@ -87,10 +68,37 @@ async function nativeReview(work, signal, isActive) {
   } finally { input.close() }
 }
 
+function recoveryAction(verb, current, stamp) {
+  if (verb === 'resume') {
+    if (current === stamp) return 'start'
+    if (current === null) return 'prepare'
+    throw Error('workspace_stale_activation_requires_native_recovery')
+  }
+  return verb
+}
+
+function readResumeTicket(file) {
+  const { data } = readEvidence(file, 1024)
+  if (!data || Object.keys(data).sort().join() !== 'candidate,deployment,receiptSha256' ||
+      !SHA.test(data.candidate) || !ID.test(data.deployment) || !/^[a-f0-9]{64}$/.test(data.receiptSha256)) {
+    throw Error('workspace_resume_ticket_invalid')
+  }
+  return data
+}
+
+function saveResumeTicket(file, value) {
+  if (fs.existsSync(file) && JSON.stringify(readResumeTicket(file)) === JSON.stringify(value)) return
+  const temporary = file + '-' + randomUUID() + '.tmp'
+  fs.writeFileSync(temporary, JSON.stringify(value), { flag: 'wx' })
+  try { fs.renameSync(temporary, file) }
+  finally { if (fs.existsSync(temporary)) fs.unlinkSync(temporary) }
+}
+
 async function main([verb, ...args]) {
   if (process.platform !== 'win32' || !process.stdin.isTTY || !process.stdout.isTTY ||
       path.resolve(os.userInfo().homedir).toLowerCase() !== path.resolve(OWNER).toLowerCase()) throw Error('native_owner_terminal_required')
-  if (!((verb === 'start' && args.length === 0) || (verb === 'prepare' && args.length === 2))) {
+  if (!((verb === 'start' && args.length === 0) || (['prepare', 'resume'].includes(verb) && args.length === 2) ||
+      (verb === 'resume' && args.length === 0))) {
     throw Error('workspace_command_invalid')
   }
   const state = path.join(OWNER, 'AppData', 'Local', 'XiangxiangOwnerWorkspace')
@@ -103,25 +111,37 @@ async function main([verb, ...args]) {
   const marker = workspaceControl()
   const isActive = () => { try { return marker.current() === stamp } catch { return false } }
   const spool = path.join(PILOT, 'spool')
+  privateState(state)
+  const resumeFile = path.join(state, 'resume.json')
+  const saved = verb === 'resume' && !args.length ? readResumeTicket(resumeFile) : null
+  const [candidate, deployment] = saved ? [saved.candidate, saved.deployment] : args
+  let resumeTicket
   let preparation = null
-  if (verb === 'start') {
-    if (!isActive()) throw Error('workspace_disabled')
-  } else {
-    if (marker.current() !== null) throw Error('workspace_preflight_not_permitted')
-    const [candidate, deployment] = args
+  if (verb !== 'start') {
     const row = readDeploymentEvidence(promotionDirectory(), deployment)
     const tree = command(PRODUCTION, ['rev-parse', 'HEAD^{tree}'])
     verifyDeployment(row.data, { candidate, deployment, boot: shaOfBoot, tree })
+    if (saved && saved.receiptSha256 !== row.digest) throw Error('workspace_resume_receipt_changed')
+    resumeTicket = { candidate, deployment, receiptSha256: row.digest }
     preparation = binding({ deployment, receiptSha256: row.digest, bootedAt: live.bootedAt })
   }
+  const current = marker.current()
+  if (verb === 'resume' && current !== null && current !== stamp) {
+    console.error('From the native Owner administrator terminal: node "' +
+      path.join(HERE, 'scripts', 'repository', 'phase1Owner.cjs') + '" recover ' + candidate + ' ' + deployment)
+  }
+  const selected = recoveryAction(verb, current, stamp)
+  if (selected === 'start') preparation = null
+  if (selected === 'start' && !isActive()) throw Error('workspace_disabled')
+  if (selected === 'prepare' && marker.current() !== null) throw Error('workspace_preflight_not_permitted')
 
-  checkedAssets(ROOT, require('./ownerWorkspaceAssets.json'))
-  privateState(state)
+  checkedAssets(ROOT, assetManifest())
   for (const folder of [path.join(state, 'state'), path.join(state, 'evidence')]) {
     fs.mkdirSync(folder, { recursive: true })
     directory(folder)
   }
   heartbeatAcl()
+  if (verb === 'resume' && args.length) saveResumeTicket(resumeFile, resumeTicket)
   const abort = new AbortController()
   const link = openLink(spool, shaOfBoot, { protectedHeartbeats: true })
   const evidence = path.join(state, 'evidence')
@@ -159,7 +179,11 @@ async function main([verb, ...args]) {
     } catch (error) { stop(); await close(); throw error }
   }
   try {
-    if (preparation) console.log('Owner workspace standby. Only the synthetic channel probe is available. Ctrl+C stops standby.')
+    if (preparation) {
+      console.log('Owner workspace standby. Only the synthetic channel probe is available. Ctrl+C stops standby.')
+      if (verb === 'resume') console.log('From the native Owner administrator terminal: node "' +
+        path.join(HERE, 'scripts', 'repository', 'phase1Owner.cjs') + '" enable ' + candidate + ' ' + deployment)
+    }
     await runWorkspaceCompanion({ link, marker, stamp, preparation, openRuntime, abort,
       lockPath: path.join(state, 'workspace-owner.lock'),
       async confirmBoot() {
@@ -192,4 +216,4 @@ if (require.main === module) main(process.argv.slice(2)).catch(error => {
   process.exitCode = 1
 })
 
-module.exports = { checkedAssets }
+module.exports = { checkedAssets, recoveryAction, readResumeTicket, saveResumeTicket, nativeReview }
