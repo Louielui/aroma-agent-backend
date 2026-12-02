@@ -1470,10 +1470,9 @@
       .then(function (data) { if (data.run && data.run.investigation) renderInvestigation(turnEl, data.run.investigation, id, data.run.enquiryApprovalId); else addMeta(turnEl.body, t('investigation.failed')) })
       .catch(function () { addMeta(turnEl.body, t('investigation.failed')) })
   }
-  function addTyping (conv, local) {
+  function addTyping (conv) {
     var tEl = turn('bot', conv)
     var dots = el('div', 'typing')
-    if (local) dots.setAttribute('data-unified-loading', 'true')
     dots.appendChild(el('i')); dots.appendChild(el('i')); dots.appendChild(el('i'))
     tEl.body.appendChild(dots)
     var waited = el('div', 'wait-note work-waiting')
@@ -2227,7 +2226,8 @@
     // Pending replies belong to their originating conversation, even after a switch.
     conv.working = true
     renderConvList()
-    var typing = addTyping(conv, useUnified)
+    var typing = addTyping(conv)
+    if (useUnified) typing.body.querySelector('.typing').setAttribute('data-unified-loading', 'true')
     var websiteRequestId = window.crypto && window.crypto.randomUUID ? window.crypto.randomUUID() : null
     var statusBusy = false
     var websitePoll = websiteRequestId && setInterval(function () {
