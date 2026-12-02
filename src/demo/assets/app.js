@@ -2265,10 +2265,10 @@
     }
     var localMeasurement = LOCAL_BRAIN && !pictures.length ? XiangxiangTopics.startTiming() : null
     var restoredUnifiedDraft = false
-    var response = useUnified ? unifiedChat.request(conv, text) : pictures.length ? fetch('/api/v1/demo/image-intake', requestOptions) : fetch('/api/v1/demo/intake', requestOptions)
+    var response = useUnified ? unifiedChat.request(conv, text, typing.body) : pictures.length ? fetch('/api/v1/demo/image-intake', requestOptions) : fetch('/api/v1/demo/intake', requestOptions)
     if (topicController) topicController.submitted()
     response.then(async function (r) {
-      if((r.headers.get('content-type')||'').includes('text/event-stream'))return XiangxiangTopics.readStream(r,typing.root,t,localMeasurement,useUnified ? unifiedChat.progress : null)
+      if((r.headers.get('content-type')||'').includes('text/event-stream'))return XiangxiangTopics.readStream(r,typing.root,t,localMeasurement,useUnified ? unifiedChat.observe(conv) : null)
       return r.json().catch(function () { return {} }).then(function (j) { return { status: r.status, body: j } })
     }).then(function (o) {
       stopWebsitePoll()

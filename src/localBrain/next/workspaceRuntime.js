@@ -22,14 +22,14 @@ function createWorkspaceRuntime({ db, inference, work, buildMessages }) {
     return { ...row, timeline: JSON.parse(row.timeline) }
   }
 
-  async function infer(body, history, memory, signal, onProgress) {
+  async function infer(body, history, memory, signal, onProgress, preview = false) {
     const model = MODELS[body.mode]
     if (!model || typeof body.text !== 'string' || !body.text.trim() || body.text.length > 1800 || !Array.isArray(memory)) {
       throw Error('workspace_command_invalid')
     }
     const hits = memory.slice(0, 4)
     const request = buildMessages(history, body.text, { hits })
-    const receipt = await inference.ask(body.mode, request, onProgress, { files: [], signal })
+    const receipt = await inference.ask(body.mode, request, onProgress, { files: [], signal, preview })
     signal?.throwIfAborted()
     if (!receipt?.engine || model.model !== receipt.engine.model || model.engine !== receipt.engine.engine ||
         (body.mode === '9b' ? receipt.engine.thinking !== 'off' : !['on', 'native'].includes(receipt.engine.thinking)) ||
@@ -69,7 +69,7 @@ function createWorkspaceRuntime({ db, inference, work, buildMessages }) {
             !['user', 'assistant'].includes(row.role) || typeof row.content !== 'string' || row.content.length > 1200)) {
         throw Error('workspace_command_invalid')
       }
-      return infer(body, body.history, memory, signal, onProgress)
+      return infer(body, body.history, memory, signal, onProgress, true)
     }
     if (action === 'unload') { await inference.close(); return { unloaded: true } }
     if (action === 'work/file') {

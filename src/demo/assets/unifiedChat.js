@@ -28,7 +28,7 @@
     })
   }
   function mount (t, activeConversation, changed) {
-    var chosen = new WeakMap(), attached = new WeakMap()
+    var chosen = new WeakMap(), attached = new WeakMap(), generating = new WeakMap()
     var controls = node('div'), select = node('select'), filePicker = node('input')
     var attach = node('button', t('unifiedChat.attach')), clear = node('button', t('unifiedChat.clear')), notice = node('span')
     controls.id = 'unified-chat-controls'
@@ -82,9 +82,11 @@
     }
     function progress (stage) {
       if (stage === 'memory_start' || stage === 'retrieving') return t('unifiedChat.memory')
-      if (['switching', 'sandbox_starting', 'guest_initializing', 'engine_starting', 'model_loading'].includes(stage)) return t('unifiedChat.loading')
+      if (stage === 'queued') return t('unifiedChat.queued')
+      if (stage === 'switching') return t('unifiedChat.switching')
+      if (['sandbox_starting', 'guest_initializing', 'engine_starting', 'model_loading'].includes(stage)) return t('unifiedChat.loading')
       if (stage === 'thinking') return t('unifiedChat.thinking')
-      if (stage === 'generating') return t('unifiedChat.generating')
+      if (stage === 'generating' || stage === 'answer_preview') return t('unifiedChat.generating')
       if (stage === 'work_progress' || stage === 'tool_running') return t('unifiedChat.working')
       return null
     }
@@ -93,10 +95,44 @@
       mode: function (conv) { return controls.hidden ? 'original' : mode(conv) },
       hasFiles: function (conv) { return files(conv).length > 0 },
       clear: function (conv) { attached.delete(conv); sync() },
-      request: async function (conv, message) {
+      request: async function (conv, message, parent) {
+        var preview = node('div'), stop = node('button', t('unifiedChat.stopGenerating')), witness = node('span')
+        preview.className = 'unified-answer-preview'
+        stop.type = 'button'
+        preview.hidden = stop.hidden = true
+        witness.setAttribute('role', 'status')
+        var turn = { attempt: null, preview: preview, stop: stop }
+        generating.set(conv, turn)
+        parent.append(preview, stop, witness)
+        stop.addEventListener('click', async function () {
+          if (!turn.attempt || stop.disabled) return
+          stop.disabled = true
+          try {
+            var response = await post(base + '/stop', { conversationId: conv.cid, attempt: turn.attempt })
+            if (response.status !== 202) throw Error('chat_stop_unconfirmed')
+            witness.textContent = t('unifiedChat.stopping')
+          } catch (_) {
+            witness.textContent = t('unifiedChat.stopUnconfirmed')
+            stop.disabled = false
+          }
+        })
         return post(base, { conversationId: conv.cid, model: mode(conv), message: message, files: await Promise.all(files(conv).map(encodeFile)) }, true)
       },
-      progress: progress,
+      observe: function (conv) {
+        var turn = generating.get(conv)
+        return function (stage, frame) {
+          if (turn && stage === 'accepted' && jobId.test(frame.attempt || '')) {
+            turn.attempt = frame.attempt
+            turn.stop.hidden = false
+          }
+          if (turn && stage === 'answer_preview' && typeof frame.text === 'string' &&
+              frame.text.length <= 24000 && frame.text.startsWith(turn.preview.textContent)) {
+            turn.preview.textContent = frame.text
+            turn.preview.hidden = false
+          }
+          return progress(stage)
+        }
+      },
       showWork: function (parent, id) {
         if (!jobId.test(id || '')) return
         var receipt = node('section'), status = node('p', t('unifiedChat.working')), detail = node('div')

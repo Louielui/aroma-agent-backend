@@ -3,6 +3,7 @@
 #unified-chat-controls select, #unified-chat-controls button { font:inherit; font-size:12px; color:var(--ink); background:var(--bg); padding:4px 8px; border:1px solid var(--line); border-radius:7px; }
 #unified-chat-controls [role=status] { color:var(--muted); font-size:12px; overflow-wrap:anywhere; }
 #composer-box.unified-local #picker { display: none; }
+.unified-answer-preview { white-space: pre-wrap; overflow-wrap: anywhere; }
 .topic-heading { max-width:1000px; margin:auto; }
 .topic-heading h2 { margin:0; font-size:18px; font-weight:600; }
 .topic-heading p,.topic-status,.topic-source,.topic-empty { margin:6px 0; color:var(--muted); font-size:13px; }

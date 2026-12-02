@@ -1,11 +1,13 @@
 'use strict'
 
 const chatRequest = require('../../core/operating/chatRequest')
+const { randomUUID } = require('node:crypto')
 const { calculate } = require('./ablation/precision')
 const sources = require('../../memory/replySources')
 const { MODELS } = require('./workspaceRuntime')
 const { t } = require('../../i18n/t')
 const { choose, workFamily } = require('./embeddedChatRouting')
+const { validPreview } = require('../../../scripts/localBrain/workspaceAssetChanges/guest/answerPreview.cjs')
 
 const PREFIX = '/api/v1/demo/unified-chat'
 const ID = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/
@@ -65,13 +67,34 @@ function citations(hits) {
 function stream(req, res) {
   if (req.get('accept') !== 'text/event-stream') return { emit() {}, final: (status, body) => res.status(status).json(body) }
   res.set('Content-Type', 'text/event-stream; charset=utf-8')
+  res.set('X-Accel-Buffering', 'no')
+  res.flushHeaders()
   const emit = (type, values = {}) => { if (!res.destroyed) res.write('data: ' + JSON.stringify({ type, ...values }) + '\n\n') }
   return { emit, final(status, body) { emit('final', { status, body }); res.end() } }
 }
 
+function chatError(reason) {
+  switch (reason) {
+    case 'sandbox_host_headroom_unavailable': return { code: reason, message: t('unifiedChat.ram') }
+    case 'sandbox_host_ram_floor': return { code: reason, message: t('unifiedChat.ramFloor') }
+    case 'another_sandbox_is_active': return { code: reason, message: t('unifiedChat.sandboxBusy') }
+    case 'sandbox_readiness_timeout': return { code: reason, message: t('unifiedChat.startTimeout') }
+    case 'sandbox_inference_timeout': return { code: reason, message: t('unifiedChat.inferenceTimeout') }
+    case 'benchmark_incomplete':
+    case 'ollama_incomplete': return { code: reason, message: t('unifiedChat.incomplete') }
+    case 'workspace_engine_identity_unconfirmed':
+    case 'workspace_preview_mismatch': return { code: reason, message: t('unifiedChat.integrity') }
+    case 'workspace_memory_unavailable': return { code: reason, message: t('unifiedChat.memoryUnavailable') }
+    case 'workspace_companion_changed': return { code: reason, message: t('unifiedChat.companionChanged') }
+    case 'workspace_local_companion_unavailable': return { code: reason, message: t('unifiedChat.workerUnavailable') }
+    case 'another_work_job_active': return { code: reason, message: t('unifiedChat.workBusy') }
+    default: return { code: 'workspace_command_unconfirmed', message: t('unifiedChat.unavailable') }
+  }
+}
+
 function registerEmbeddedChat(router, demoGuard, ownerSession, workspace, conversationStore) {
   if (!workspace) return
-  const busy = new Set()
+  const busy = new Map()
   const authorize = (req, res, next) => {
     res.set('Cache-Control', 'no-store')
     const scope = ownerSession(req)
@@ -84,6 +107,17 @@ function registerEmbeddedChat(router, demoGuard, ownerSession, workspace, conver
     next()
   }
   router.get(PREFIX + '/status', demoGuard, authorize, (_, res) => res.json({ enabled: true, ready: workspace.ready() }))
+  router.post(PREFIX + '/stop', demoGuard, authorize, (req, res) => {
+    if (!req.body || Object.keys(req.body).sort().join() !== 'attempt,conversationId') return res.status(400).json({ error: 'chat_stop_invalid' })
+    const { conversationId, attempt } = req.body ?? {}
+    const current = ID.test(conversationId || '') && busy.get(conversationId)
+    if (!current || !current.attempt || attempt !== current.attempt ||
+        current.scope !== res.locals.workspaceScope || current.cancel.signal.aborted) {
+      return res.status(409).json({ error: 'chat_stop_unconfirmed' })
+    }
+    current.cancel.abort()
+    return res.status(202).json({ stopping: true })
+  })
   router.post(PREFIX, demoGuard, authorize, async (req, res) => {
     const body = req.body
     if (!body || Array.isArray(body) || Object.keys(body).some(key => !['conversationId', 'message', 'model', 'files'].includes(key)) ||
@@ -91,18 +125,23 @@ function registerEmbeddedChat(router, demoGuard, ownerSession, workspace, conver
         !body.message.trim() || body.message.length > 1500 || !validFiles(body.files === undefined ? [] : body.files)) {
       return res.status(400).json({ error: { code: 'invalid_request', message: t('unifiedChat.invalid') } })
     }
-    if (!workspace.ready()) return res.status(503).json({ error: { code: 'workspace_local_companion_unavailable', message: t('unifiedChat.unavailable') } })
+    if (!workspace.ready()) return res.status(503).json({ error: chatError('workspace_local_companion_unavailable') })
     const { conversationId: id, model, files = [] } = body
     if (model === '9b' && files.length) return res.status(400).json({ error: { code: 'work_requires_flash', message: t('unifiedChat.workRequiresFlash') } })
     if (busy.has(id)) return res.status(409).json({ error: { code: 'conversation_busy', message: t('unifiedChat.busy') } })
-    busy.add(id)
     const out = stream(req, res), cancel = new AbortController()
     res.once('close', () => { if (!res.writableEnded) cancel.abort() })
     const message = body.message.trim(), scope = res.locals.workspaceScope
+    const current = { scope, cancel, attempt: null }
+    busy.set(id, current)
     try {
       const original = conversationStore.get(id), stamp = JSON.stringify(original ?? null)
       const history = context(original)
       const selected = choose(message, model, files, history)
+      if (selected === '9b' || selected === 'flash') {
+        current.attempt = randomUUID()
+        out.emit('accepted', { attempt: current.attempt })
+      }
       let reply, servedBy = null, memorySources = null, workspaceJobId, verifiedCalculation
       if (typeof selected === 'object') {
         let value
@@ -112,7 +151,9 @@ function registerEmbeddedChat(router, demoGuard, ownerSession, workspace, conver
         reply = selected.formula + ' = ' + value
       } else {
         out.emit('memory_start')
-        const memory = await workspace.recall(message, { references: sources.savedReferences(original) })
+        let memory
+        try { memory = await workspace.recall(message, { references: sources.savedReferences(original) }) }
+        catch { throw Error('workspace_memory_unavailable') }
         cancel.signal.throwIfAborted()
         if (!Array.isArray(memory)) throw Error('workspace_memory_unavailable')
         out.emit('memory_complete')
@@ -126,15 +167,24 @@ function registerEmbeddedChat(router, demoGuard, ownerSession, workspace, conver
           reply = t('unifiedChat.workStarted')
         } else {
           out.emit('model_start')
+          let preview = ''
           const answer = await workspace.request({ action: 'chat/embedded', scope, memory,
             body: { mode: selected, text: message, history } }, cancel.signal, {
-            onProgress: stage => out.emit(stage)
+            onProgress(stage, text) {
+              if (cancel.signal.aborted) return
+              if (stage !== 'answer_preview') return out.emit(stage)
+              if (validPreview(text) && text !== preview && text.startsWith(preview)) {
+                preview = text
+                out.emit(stage, { text })
+              }
+            }
           })
           const actual = answer?.engine, expected = MODELS[selected]
           if (actual?.localOnly !== true || actual.model !== expected.model || actual.engine !== expected.engine ||
               actual.thinking !== expected.thinking || typeof answer.answer !== 'string' || !answer.answer.trim()) {
             throw Error('workspace_engine_identity_unconfirmed')
           }
+          if (!answer.answer.startsWith(preview)) throw Error('workspace_preview_mismatch')
           reply = answer.answer
           servedBy = 'local-workspace:' + actual.model
           memorySources = citations(memory)
@@ -151,10 +201,11 @@ function registerEmbeddedChat(router, demoGuard, ownerSession, workspace, conver
       }
       return out.final(200, { mode: 'chat', lane: 'chat', reply, servedBy, memorySources, historySaved, workspaceJobId, verifiedCalculation })
     } catch (error) {
-      if (cancel.signal.aborted) return
-      const headroom = error.message === 'sandbox_host_headroom_unavailable'
-      return out.final(503, { error: { code: headroom ? error.message : 'workspace_command_unconfirmed',
-        message: headroom ? t('unifiedChat.ram') : t('unifiedChat.unavailable') } })
+      if (cancel.signal.aborted) {
+        if (!res.destroyed) return out.final(409, { error: { code: 'chat_stopped', message: t('unifiedChat.stopped') } })
+        return
+      }
+      return out.final(503, { error: chatError(error.message) })
     } finally { busy.delete(id) }
   })
 }

@@ -17,6 +17,19 @@ test('the Owner resume command chooses active recovery or probe-only standby and
   assert.throws(() => recoveryAction('resume', 'prior boot', 'current boot'), /workspace_stale_activation_requires_native_recovery/)
 })
 
+test('the saved resume binding accepts only exact pointers to approved release evidence', t => {
+  const { readResumeTicket, saveResumeTicket } = require('../../../scripts/localBrain/ownerWorkspace.cjs')
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'workspace-resume-'))
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }))
+  const file = path.join(root, 'resume.json')
+  const pointer = { candidate: 'a'.repeat(40), deployment: 'd45883fc-0117-4e67-bda2-a86f383efd45', receiptSha256: 'b'.repeat(64) }
+  saveResumeTicket(file, pointer)
+  assert.deepEqual(readResumeTicket(file), pointer)
+  assert.throws(() => readResumeTicket(path.join(root, 'missing.json')), /phase1_evidence_invalid/)
+  fs.writeFileSync(file, JSON.stringify({ ...pointer, grant: true }))
+  assert.throws(() => readResumeTicket(file), /workspace_resume_ticket_invalid/)
+})
+
 test('canonical memory is checked again before passing only current private Owner quotations', async () => {
   const base = { scope: 'private:owner', status: 'active', text: 'confirmed quote', version: 2, source: { id: 'owner-source' } }
   const hit = id => ({ id, version: 2, scope: 'private:owner', text: 'confirmed quote', provenance: { id: 'owner-source' } })
@@ -78,18 +91,21 @@ test('signed embedded progress and history cross the real local relay without ch
   const link = openLink(root, 'a'.repeat(40)), abort = new AbortController(), seen = []
   const history = [{ role: 'user', content: 'Use the first quantity.' }]
   const runtime = createWorkspaceRuntime({ db, buildMessages: rows => rows, work: {},
-    inference: { ask: async (_model, messages, progress) => {
+    inference: { ask: async (_model, messages, progress, options) => {
       assert.deepEqual(messages, history)
+      assert.equal(options.preview, true)
       progress('model_loading'); await delay(350)
       progress('raw_provider_output'); progress('thinking'); await delay(350)
+      progress('answer_preview', { text: 'fixture' }); await delay(350)
+      progress('answer_preview', { text: 'fixture <think>hidden' })
       return { engine: { model: 'qwen3.8-flash-next-iq3_s', engine: 'strata', thinking: 'native' }, result: { answer: 'fixture answer' } }
     } } })
   const serving = link.serve(runtime, abort)
   t.after(async () => { abort.abort(); await serving; db.close(); fs.rmSync(root, { recursive: true, force: true }) })
   const frame = { action: 'chat/embedded', scope: '1'.repeat(64), body: { text: 'Follow-up', mode: 'flash', history }, memory: [] }
-  const result = await link.request(frame, undefined, { onProgress: v => seen.push(v) })
+  const result = await link.request(frame, undefined, { onProgress: (stage, text) => seen.push(text ? [stage, text] : stage) })
   assert.equal(result.answer, 'fixture answer')
-  assert.deepEqual(seen, ['model_loading', 'thinking'])
+  assert.deepEqual(seen, ['model_loading', 'thinking', ['answer_preview', 'fixture']])
   assert.equal(db.prepare('SELECT COUNT(*) AS n FROM workspace_chats').get().n, 0)
   assert.ok(!fs.readdirSync(path.join(root, 'responses')).some(f => f.endsWith('.stage.json')))
   await assert.rejects(link.request({ ...frame, body: { ...frame.body, history: [{ role: 'system', content: 'invalid' }] } }), /workspace_command_invalid/)

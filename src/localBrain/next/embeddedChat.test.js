@@ -33,7 +33,11 @@ async function fixture(t, overrides = {}) {
   t.after(() => new Promise(resolve => server.close(resolve)))
   const base = 'http://127.0.0.1:' + server.address().port
   t.mock.method(require('../../core/operating/chatRequest'), 'sameOrigin', req => req.get('origin') === base)
-  return { calls, saved, async send(body, { owner = 'fixture', origin = base, accept = 'application/json' } = {}) {
+  return { calls, saved, async stop(attempt, owner = 'fixture') {
+    return fetch(base + '/api/v1/demo/unified-chat/stop', { method: 'POST', headers: {
+      'Content-Type': 'application/json', 'x-fixture-owner': owner, Origin: base,
+    }, body: JSON.stringify({ conversationId: id, attempt }) })
+  }, async send(body, { owner = 'fixture', origin = base, accept = 'application/json' } = {}) {
     return fetch(base + '/api/v1/demo/unified-chat', { method: 'POST', headers: {
       'Content-Type': 'application/json', 'x-fixture-owner': owner, Origin: origin, Accept: accept
     }, body: JSON.stringify({ conversationId: id, ...body }) })
@@ -50,6 +54,50 @@ test('ordinary Auto turns bind the server conversation, redact source-bound hist
   assert.ok(JSON.stringify(f.calls[0]).includes('Original conversation'))
   assert.ok(!JSON.stringify(f.calls[0]).includes('Restricted prior output'))
   assert.equal(f.saved.length, 1)
+})
+
+test('a streamed attempt is cancellable by its Owner without persisting a partial or late result', async t => {
+  let interrupted = false
+  const f = await fixture(t, { async request(_frame, signal, { onProgress }) {
+    onProgress('answer_preview', 'Unfinished first paragraph.')
+    onProgress('answer_preview', 'Unfinished first paragraph.<think>hidden')
+    await new Promise(resolve => signal.addEventListener('abort', resolve, { once: true }))
+    interrupted = signal.aborted
+    return { answer: 'Late result' }
+  } })
+  const response = await f.send({ message: 'Write about the day', model: 'flash' }, { accept: 'text/event-stream' })
+  const reader = response.body.getReader(), decoder = new TextDecoder()
+  let wire = ''
+  while (!wire.includes('Unfinished first paragraph.')) {
+    const part = await reader.read()
+    assert.equal(part.done, false)
+    wire += decoder.decode(part.value)
+  }
+  const frames = wire.split('\n').filter(line => line.startsWith('data: ')).map(line => JSON.parse(line.slice(6)))
+  const attempt = frames.find(frame => frame.type === 'accepted').attempt
+  assert.equal((await f.stop(attempt, 'other-owner')).status, 409)
+  assert.equal((await f.stop(attempt)).status, 202)
+  for (;;) {
+    const part = await reader.read()
+    if (part.done) break
+    wire += decoder.decode(part.value)
+  }
+  assert.match(wire, /chat_stopped/)
+  assert.doesNotMatch(wire, /hidden|Late result/)
+  assert.equal(interrupted, true)
+  assert.equal((await f.stop(attempt)).status, 409)
+  assert.deepEqual(f.saved, [])
+})
+
+test('a signed final answer inconsistent with its streamed draft is refused', async t => {
+  const f = await fixture(t, { async request(_frame, _signal, { onProgress }) {
+    onProgress('answer_preview', 'First paragraph.')
+    return { answer: 'Different answer', engine: { model: 'qwen3.5:9b', engine: 'ollama', thinking: 'off', localOnly: true } }
+  } })
+  const res = await f.send({ message: 'Compare', model: '9b' })
+  assert.equal(res.status, 503)
+  assert.equal((await res.json()).error.code, 'workspace_preview_mismatch')
+  assert.deepEqual(f.saved, [])
 })
 
 test('a calculation makes an exact verified result and a document uses only the existing work proposal entry', async t => {

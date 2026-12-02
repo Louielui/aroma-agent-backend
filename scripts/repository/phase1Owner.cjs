@@ -80,13 +80,13 @@ function shutdownState(row, scope, before) {
 
 function verifyControlSource(root, tree, overlays = []) {
   if (command(root, ['rev-parse', 'HEAD^{tree}']) !== tree) throw Error('phase1_control_source_drift')
-  const status = command(root, ['status', '--porcelain=v1', '--untracked-files=all']).trimEnd()
-  if (!status) return
+  const status = command(root, ['status', '--porcelain=v1', '-z', '--untracked-files=all'], { buffer: true })
+  if (!status.length) return
   // Runtime publication already preserved this one workstation-local launcher.
   // Bind the exact bytes from the original release rather than ignoring a path.
   const name = 'scripts/launcher/xiangxiang-body.ps1'
   const entry = Array.isArray(overlays) && overlays.find(item => item.path === name && item.deleted === false)
-  if (!entry || status !== ' M ' + name) throw Error('phase1_control_source_drift')
+  if (!entry || !status.equals(Buffer.from(' M ' + name + '\0'))) throw Error('phase1_control_source_drift')
   const file = path.join(root, name), info = fs.lstatSync(file)
   if (!info.isFile() || info.nlink !== 1 || info.size > 1024 * 1024 ||
       fs.realpathSync(file).toLowerCase() !== file.toLowerCase() ||
@@ -216,4 +216,4 @@ if (require.main === module) main().catch(error => {
   console.error(/^[a-z_]+$/.test(error.message) ? error.message : 'phase1_entry_unavailable')
   process.exitCode = 1
 })
-module.exports = { argumentsOf, readEvidence, readDeploymentEvidence, verifyDeployment, shutdownState }
+module.exports = { argumentsOf, readEvidence, readDeploymentEvidence, verifyDeployment, verifyControlSource, shutdownState }
