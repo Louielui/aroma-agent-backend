@@ -14,10 +14,12 @@ const LEASE_MS = 10000
 const REQUEST_MS = 320000
 const MAX_BYTES = 8 * 1024 * 1024
 const PREFIX = 'workspace-'
+const PROBES = new Set(['preflight/ping', 'preflight/record'])
+const isProbe = action => PROBES.has(action)
 const ACTIONS = new Set(['chats/list', 'chats/create', 'chats/get', 'chat', 'unload',
   'work/lessons', 'work/job', 'work/file', 'work/request', 'work/stop', 'work/review', 'work/confirm', 'work/cancel'])
 
-function openLink(spool, bootCommit, { clock = Date.now } = {}) {
+function openLink(spool, bootCommit, { clock = Date.now, protectedHeartbeats = false } = {}) {
   if (!SHA.test(bootCommit)) throw Error('workspace_boot_invalid')
   const input = path.join(spool, 'requests'), output = path.join(spool, 'responses')
   for (const folder of [spool, input, output]) directory(folder)
@@ -33,15 +35,16 @@ function openLink(spool, bootCommit, { clock = Date.now } = {}) {
   const key = read(keyFile, 80).toString('utf8').trim()
   if (!DIGEST.test(key)) throw Error('workspace_key_invalid')
   const hmac = payload => createHmac('sha256', Buffer.from(key, 'hex')).update(VERSION + '\n' + payload).digest('hex')
-  function write(file, value) {
+  function encode(value) {
     const payload = JSON.stringify({ version: VERSION, bootCommit, ...value })
     const wire = JSON.stringify({ payload, mac: hmac(payload) })
     if (Buffer.byteLength(wire) > MAX_BYTES) throw Error('workspace_frame_too_large')
-    fs.writeFileSync(file, wire, { flag: 'wx' })
+    return wire
   }
-  function readSigned(file) {
+  const write = (file, value) => fs.writeFileSync(file, encode(value), { flag: 'wx' })
+  function readSigned(file, limit = MAX_BYTES) {
     try {
-      const { payload, mac } = JSON.parse(read(file, MAX_BYTES))
+      const { payload, mac } = JSON.parse(read(file, limit))
       if (typeof payload !== 'string' || !DIGEST.test(mac) ||
           !timingSafeEqual(Buffer.from(mac, 'hex'), Buffer.from(hmac(payload), 'hex'))) return null
       const value = JSON.parse(payload)
@@ -53,26 +56,55 @@ function openLink(spool, bootCommit, { clock = Date.now } = {}) {
   }
   const fileOf = (dir, id) => path.join(dir, PREFIX + id + '.json')
   const heartbeats = [path.join(output, PREFIX + 'ready.json'), path.join(output, PREFIX + 'ready-alt.json')]
+  // In formal use both slots are provisioned with protected Windows DACLs.
+  // Updating in place preserves the file identity and ACL; never fall back to
+  // creating, renaming or unlinking a missing or substituted protected slot.
+  function slotIdentity(file) {
+    const stat = fs.lstatSync(file, { bigint: true })
+    if (!stat.isFile() || stat.nlink !== 1n || stat.size > 4096n ||
+        fs.realpathSync(file).toLowerCase() !== file.toLowerCase()) throw Error('workspace_heartbeat_slot_invalid')
+    return stat.dev + ':' + stat.ino
+  }
+  function updateSlot(file, identity, wire) {
+    if (slotIdentity(file) !== identity) throw Error('workspace_heartbeat_slot_invalid')
+    const fd = fs.openSync(file, 'r+')
+    try {
+      const held = fs.fstatSync(fd, { bigint: true })
+      if (held.dev + ':' + held.ino !== identity || held.nlink !== 1n) throw Error('workspace_heartbeat_slot_invalid')
+      fs.writeFileSync(fd, wire)
+      fs.ftruncateSync(fd, Buffer.byteLength(wire))
+      if (slotIdentity(file) !== identity) throw Error('workspace_heartbeat_slot_invalid')
+    } finally { fs.closeSync(fd) }
+  }
   function lease() {
     const now = clock()
-    return heartbeats.map(readSigned).filter(v => v && UUID.test(v.peer) &&
-      Number.isSafeInteger(v.at) && v.at <= now && now - v.at < LEASE_MS).sort((a, b) => b.at - a.at)[0]
+    return heartbeats.map(file => readSigned(file, 4096)).filter(v => v && UUID.test(v.peer) && ['standby', 'active'].includes(v.mode) &&
+      Number.isSafeInteger(v.at) && v.at <= now && now - v.at < LEASE_MS).sort((a, b) => b.at - a.at)[0] || null
   }
   function valid(value) {
-    return ACTIONS.has(value?.action) && DIGEST.test(value.scope) && value.body &&
+    return (ACTIONS.has(value?.action) || isProbe(value?.action)) && DIGEST.test(value.scope) && value.body &&
       typeof value.body === 'object' && !Array.isArray(value.body)
   }
   async function request(frame, signal) {
     if (!valid(frame)) throw Error('workspace_command_invalid')
     const owner = lease()
-    if (!owner) throw Error('workspace_local_companion_unavailable')
+    const probe = isProbe(frame.action)
+    const expected = probe ? 'standby' : 'active'
+    if (owner?.mode !== expected) throw Error('workspace_local_companion_unavailable')
     const id = randomUUID(), deadline = clock() + REQUEST_MS
     const sent = fileOf(input, id), reply = fileOf(output, id)
     write(sent, { id, peer: owner.peer, deadline, frame })
     try {
+      if (probe) {
+        const readback = readSigned(sent, 4096)
+        if (readback?.id !== id || readback.peer !== owner.peer || readback.frame?.body?.nonce !== frame.body.nonce) {
+          throw Error('workspace_preflight_exchange_unconfirmed')
+        }
+      }
       while (clock() < deadline) {
         signal?.throwIfAborted()
-        if (lease()?.peer !== owner.peer) throw Error('workspace_companion_changed')
+        const current = lease()
+        if (current?.peer !== owner.peer || current.mode !== expected) throw Error('workspace_companion_changed')
         const result = readSigned(reply)
         if (result) {
           if (result.id !== id || result.peer !== owner.peer || result.scope !== frame.scope) throw Error('workspace_receipt_mismatch')
@@ -82,22 +114,33 @@ function openLink(spool, bootCommit, { clock = Date.now } = {}) {
         await delay(125, undefined, { signal })
       }
       throw Error('workspace_command_unconfirmed')
-    } finally { remove(sent); remove(reply) }
+    } finally {
+      remove(sent)
+      remove(reply)
+      if (probe && (fs.existsSync(sent) || fs.existsSync(reply))) throw Error('workspace_preflight_exchange_unconfirmed')
+    }
   }
-  async function serve(handler, abort) {
-    const peer = randomUUID(), seen = new Map()
+  async function serve(handler, abort, { peer = randomUUID(), heartbeat = () => ({ mode: 'active' }),
+    allow = frame => !isProbe(frame.action), lockPath = path.join(output, PREFIX + 'owner.lock'), onClose = async () => {} } = {}) {
+    if (!UUID.test(peer)) throw Error('workspace_companion_invalid')
+    let identities
+    try { if (protectedHeartbeats) identities = heartbeats.map(slotIdentity) }
+    catch { throw Error('workspace_heartbeat_slot_invalid') }
+    const seen = new Map()
     let slot = 0
     const active = new Set()
     function announce() {
-      const file = heartbeats[(slot++) % heartbeats.length]
-      remove(file)
-      write(file, { peer, at: clock() })
+      const i = (slot++) % heartbeats.length, file = heartbeats[i]
+      const pulse = { ...heartbeat(), peer, at: clock() }
+      if (identities) updateSlot(file, identities[i], encode(pulse))
+      else { remove(file); write(file, pulse) }
     }
     if (lease()) throw Error('workspace_companion_already_running')
-    const lock = path.join(output, PREFIX + 'owner.lock')
+    const lock = lockPath
     fs.writeFileSync(lock, peer, { flag: 'wx' })
+    let pulseError
     const pulse = setInterval(() => {
-      try { announce() } catch { abort.abort() }
+      try { announce() } catch (error) { pulseError = error; abort.abort() }
     }, 2000)
     try {
       announce()
@@ -119,7 +162,11 @@ function openLink(spool, bootCommit, { clock = Date.now } = {}) {
             }, 125)
             const response = { id, peer, scope: value.frame.scope }
             try {
-              try { response.body = await handler(value.frame, cancel.signal) }
+              try {
+                if (!allow(value.frame)) throw Error('workspace_disabled')
+                response.body = await handler(value.frame, cancel.signal)
+                if (!allow(value.frame)) throw Error('workspace_disabled')
+              }
               catch (error) { response.error = /^[a-z_]{1,70}$/.test(error.message) ? error.message : 'workspace_command_unconfirmed' }
               if (!cancel.signal.aborted && !abort.signal.aborted && clock() < value.deadline && fs.existsSync(source)) {
                 write(fileOf(output, id), response)
@@ -132,14 +179,23 @@ function openLink(spool, bootCommit, { clock = Date.now } = {}) {
         }
         await delay(125)
       }
+      if (pulseError) throw pulseError
     } finally {
       clearInterval(pulse)
-      await Promise.allSettled(active)
-      for (const file of heartbeats) if (readSigned(file)?.peer === peer) remove(file)
-      if (fs.readFileSync(lock, 'utf8') === peer) remove(lock)
+      try {
+        await Promise.allSettled(active)
+        await onClose()
+      } finally {
+        try {
+          for (const [i, file] of heartbeats.entries()) if (readSigned(file, 4096)?.peer === peer) {
+            if (identities) updateSlot(file, identities[i], '')
+            else remove(file)
+          }
+        } finally { if (fs.readFileSync(lock, 'utf8') === peer) remove(lock) }
+      }
     }
   }
-  return { ready: () => Boolean(lease()), request, serve }
+  return { ready: () => lease()?.mode === 'active', readiness: lease, request, serve }
 }
 
-module.exports = { openLink }
+module.exports = { openLink, isProbe }

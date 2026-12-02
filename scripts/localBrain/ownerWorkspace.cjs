@@ -7,9 +7,15 @@ const { randomBytes, createHash } = require('node:crypto')
 const { execFileSync } = require('node:child_process')
 const { createInterface } = require('node:readline/promises')
 const { DatabaseSync } = require('node:sqlite')
-const { control, PILOT, directory } = require('../../src/localBrain/next/experimentControl')
+const { workspaceControl, workspaceStamp, PILOT, PRODUCTION, directory } = require('../../src/localBrain/next/experimentControl')
 const { openLink } = require('../../src/localBrain/next/workspaceLink')
 const { createWorkspaceRuntime } = require('../../src/localBrain/next/workspaceRuntime')
+const { binding } = require('../../src/localBrain/next/workspacePreflight')
+const { runWorkspaceCompanion } = require('../../src/localBrain/next/workspaceCompanion')
+const { readDeploymentEvidence, verifyDeployment } = require('../repository/phase1Owner.cjs')
+const { health } = require('../../src/repositoryPromotion/runtime')
+const { command } = require('../../src/repositoryPromotion/repository')
+const { promotionDirectory } = require('../../src/repositoryPromotion/paths')
 
 const ROOT = 'C:/Aroma/local-brain-runtime/owner-workspace-v1/assets'
 const OWNER = 'C:/Users/louis'
@@ -84,50 +90,101 @@ async function nativeReview(work, signal, isActive) {
 async function main([verb, ...args]) {
   if (process.platform !== 'win32' || !process.stdin.isTTY || !process.stdout.isTTY ||
       path.resolve(os.userInfo().homedir).toLowerCase() !== path.resolve(OWNER).toLowerCase()) throw Error('native_owner_terminal_required')
+  if (!((verb === 'start' && args.length === 0) || (verb === 'prepare' && args.length === 2))) {
+    throw Error('workspace_command_invalid')
+  }
   const state = path.join(OWNER, 'AppData', 'Local', 'XiangxiangOwnerWorkspace')
   const shaOfBoot = require('../../src/governance/bootCommit').BOOT_COMMIT
-  const marker = control(PILOT)
-  const isActive = () => { try { return Boolean(shaOfBoot) && marker.current() === shaOfBoot } catch { return false } }
-  if (!isActive()) throw Error('workspace_disabled')
-  const manifest = require('./ownerWorkspaceAssets.json')
-  checkedAssets(ROOT, manifest)
+  const live = await health('http://127.0.0.1:8090/health')
+  if (live.bootCommit !== shaOfBoot || command(PRODUCTION, ['rev-parse', 'HEAD']) !== shaOfBoot) {
+    throw Error('workspace_preflight_binding_invalid')
+  }
+  const stamp = workspaceStamp(shaOfBoot, live.bootedAt)
+  const marker = workspaceControl()
+  const isActive = () => { try { return marker.current() === stamp } catch { return false } }
+  const spool = path.join(PILOT, 'spool')
+  let preparation = null
+  if (verb === 'start') {
+    if (!isActive()) throw Error('workspace_disabled')
+  } else {
+    if (marker.current() !== null) throw Error('workspace_preflight_not_permitted')
+    const [candidate, deployment] = args
+    const row = readDeploymentEvidence(promotionDirectory(), deployment)
+    const tree = command(PRODUCTION, ['rev-parse', 'HEAD^{tree}'])
+    verifyDeployment(row.data, { candidate, deployment, boot: shaOfBoot, tree })
+    preparation = binding({ deployment, receiptSha256: row.digest, bootedAt: live.bootedAt })
+  }
+
+  checkedAssets(ROOT, require('./ownerWorkspaceAssets.json'))
   privateState(state)
-  process.env.XIANGXIANG_WORKSPACE_SOURCE = HERE
-  process.env.XIANGXIANG_WORKSPACE_STATE = state
-  if (verb !== 'start' || args.length) throw Error('workspace_command_invalid')
-  for (const folder of [state, path.join(state, 'state'), path.join(state, 'evidence')]) {
+  for (const folder of [path.join(state, 'state'), path.join(state, 'evidence')]) {
     fs.mkdirSync(folder, { recursive: true })
     directory(folder)
   }
+  heartbeatAcl()
   const abort = new AbortController()
-  const link = openLink(path.join(PILOT, 'spool'), shaOfBoot)
-  const load = name => require(path.join(ROOT, name))
-  const memory = load('memory.cjs').openMemory(path.join(state, 'state', 'experience'))
-  const inference = load('inference.cjs').openInference({ idleMs: 900000 })
-  const work = load('work-service.cjs').openWork({ root: state, inference, memory,
-    command: (id, digest) => `REVIEW ${id} ${digest}` })
-  const dbFile = path.join(state, 'state', 'owner-chats.sqlite')
-  if (fs.existsSync(dbFile) && (fs.lstatSync(dbFile).nlink !== 1 || fs.realpathSync(dbFile).toLowerCase() !== dbFile.toLowerCase())) {
-    throw Error('workspace_database_redirected')
-  }
-  const db = new DatabaseSync(dbFile)
-  const runtime = createWorkspaceRuntime({ db, inference, work, buildMessages: load('conversation.cjs').buildMessages })
-  const stop = () => { abort.abort(); work.stop() }
+  const link = openLink(spool, shaOfBoot, { protectedHeartbeats: true })
+  const evidence = path.join(state, 'evidence')
+  const stop = () => abort.abort()
   process.once('SIGINT', stop)
   process.once('SIGTERM', stop)
-  const monitor = setInterval(() => { if (!isActive()) stop() }, 500)
+  async function openRuntime(active) {
+    if (!active()) throw Error('workspace_disabled')
+    process.env.XIANGXIANG_WORKSPACE_SOURCE = HERE
+    process.env.XIANGXIANG_WORKSPACE_STATE = state
+    const load = name => require(path.join(ROOT, name))
+    const dbFile = path.join(state, 'state', 'owner-chats.sqlite')
+    if (fs.existsSync(dbFile) && (fs.lstatSync(dbFile).nlink !== 1 || fs.realpathSync(dbFile).toLowerCase() !== dbFile.toLowerCase())) {
+      throw Error('workspace_database_redirected')
+    }
+    let memory, inference, work, db, terminal
+    async function close() {
+      try {
+        work?.stop()
+        await terminal
+        await inference?.close()
+      } finally { try { db?.close() } finally { memory?.close() } }
+    }
+    try {
+      memory = load('memory.cjs').openMemory(path.join(state, 'state', 'experience'))
+      inference = load('inference.cjs').openInference({ idleMs: 900000 })
+      work = load('work-service.cjs').openWork({ root: state, inference, memory, command: (id, digest) => 'REVIEW ' + id + ' ' + digest })
+      db = new DatabaseSync(dbFile)
+      const handle = createWorkspaceRuntime({ db, inference, work, buildMessages: load('conversation.cjs').buildMessages })
+      console.log('Owner workspace companion active for ' + shaOfBoot)
+      terminal = nativeReview(work, abort.signal, active).catch(error => {
+        if (!abort.signal.aborted) console.error('workspace_native_terminal_stopped')
+      }).finally(stop)
+      return { handle, close }
+    } catch (error) { stop(); await close(); throw error }
+  }
   try {
-    console.log('Owner workspace companion active for ' + shaOfBoot)
-    const terminal = nativeReview(work, abort.signal, isActive).catch(error => { if (!abort.signal.aborted) throw error }).finally(stop)
-    const relay = link.serve(runtime, abort).finally(stop)
-    const completed = await Promise.allSettled([terminal, relay])
-    const failed = completed.find(result => result.status === 'rejected')
-    if (failed) throw failed.reason
+    if (preparation) console.log('Owner workspace standby. Only the synthetic channel probe is available. Ctrl+C stops standby.')
+    await runWorkspaceCompanion({ link, marker, stamp, preparation, openRuntime, abort,
+      lockPath: path.join(state, 'workspace-owner.lock'),
+      async confirmBoot() {
+        const current = await health('http://127.0.0.1:8090/health')
+        return current.bootCommit === shaOfBoot && current.bootedAt === live.bootedAt
+      },
+      saveProof: (peer, proof) => fs.writeFileSync(path.join(evidence, 'preflight-' + peer + '.json'),
+        JSON.stringify(proof) + '\n', { flag: 'wx' }),
+      onStopped: peer => fs.writeFileSync(path.join(evidence, 'stopped-' + peer + '.json'),
+        JSON.stringify({ peer, boot: shaOfBoot, bootedAt: live.bootedAt, unloaded: true, stoppedAt: new Date().toISOString() }) + '\n',
+        { flag: 'wx' })
+    })
   } finally {
     stop()
-    clearInterval(monitor)
-    try { await inference.close() } finally { db.close(); memory.close() }
+    process.removeListener('SIGINT', stop)
+    process.removeListener('SIGTERM', stop)
   }
+}
+
+function heartbeatAcl() {
+  try {
+    execFileSync('C:/Program Files/PowerShell/7/pwsh.exe', ['-NoLogo', '-NoProfile', '-NonInteractive', '-File',
+      path.join(__dirname, 'workspaceHeartbeatAcl.ps1'), '-Mode', 'Provision'],
+    { timeout: 12000, windowsHide: true, stdio: 'ignore' })
+  } catch { throw Error('workspace_heartbeat_acl_unconfirmed') }
 }
 
 if (require.main === module) main(process.argv.slice(2)).catch(error => {
