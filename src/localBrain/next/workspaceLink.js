@@ -16,8 +16,10 @@ const MAX_BYTES = 8 * 1024 * 1024
 const PREFIX = 'workspace-'
 const PROBES = new Set(['preflight/ping', 'preflight/record'])
 const isProbe = action => PROBES.has(action)
-const ACTIONS = new Set(['chats/list', 'chats/create', 'chats/get', 'chat', 'unload',
+const ACTIONS = new Set(['chats/list', 'chats/create', 'chats/get', 'chat', 'chat/embedded', 'unload',
   'work/lessons', 'work/job', 'work/file', 'work/request', 'work/stop', 'work/review', 'work/confirm', 'work/cancel'])
+const PROGRESS = new Set(['queued', 'switching', 'sandbox_starting', 'guest_initializing', 'network_verified',
+  'engine_starting', 'model_loading', 'engine_ready', 'request_dispatched', 'prompt_processing', 'thinking', 'generating'])
 
 function openLink(spool, bootCommit, { clock = Date.now, protectedHeartbeats = false } = {}) {
   if (!SHA.test(bootCommit)) throw Error('workspace_boot_invalid')
@@ -55,6 +57,7 @@ function openLink(spool, bootCommit, { clock = Date.now, protectedHeartbeats = f
     try { fs.unlinkSync(file) } catch (error) { if (error.code !== 'ENOENT') throw error }
   }
   const fileOf = (dir, id) => path.join(dir, PREFIX + id + '.json')
+  const progressFile = id => path.join(output, PREFIX + id + '.stage.json')
   const heartbeats = [path.join(output, PREFIX + 'ready.json'), path.join(output, PREFIX + 'ready-alt.json')]
   // In formal use both slots are provisioned with protected Windows DACLs.
   // Updating in place preserves the file identity and ACL; never fall back to
@@ -85,7 +88,7 @@ function openLink(spool, bootCommit, { clock = Date.now, protectedHeartbeats = f
     return (ACTIONS.has(value?.action) || isProbe(value?.action)) && DIGEST.test(value.scope) && value.body &&
       typeof value.body === 'object' && !Array.isArray(value.body)
   }
-  async function request(frame, signal) {
+  async function request(frame, signal, { onProgress } = {}) {
     if (!valid(frame)) throw Error('workspace_command_invalid')
     const owner = lease()
     const probe = isProbe(frame.action)
@@ -93,6 +96,8 @@ function openLink(spool, bootCommit, { clock = Date.now, protectedHeartbeats = f
     if (owner?.mode !== expected) throw Error('workspace_local_companion_unavailable')
     const id = randomUUID(), deadline = clock() + REQUEST_MS
     const sent = fileOf(input, id), reply = fileOf(output, id)
+    const progress = frame.action === 'chat/embedded' ? progressFile(id) : null
+    let sequence = 0
     write(sent, { id, peer: owner.peer, deadline, frame })
     try {
       if (probe) {
@@ -105,6 +110,14 @@ function openLink(spool, bootCommit, { clock = Date.now, protectedHeartbeats = f
         signal?.throwIfAborted()
         const current = lease()
         if (current?.peer !== owner.peer || current.mode !== expected) throw Error('workspace_companion_changed')
+        if (progress && onProgress) {
+          const event = readSigned(progress, 4096)
+          if (event?.id === id && event.peer === owner.peer && event.scope === frame.scope &&
+              Number.isSafeInteger(event.sequence) && event.sequence > sequence && PROGRESS.has(event.stage)) {
+            sequence = event.sequence
+            onProgress(event.stage)
+          }
+        }
         const result = readSigned(reply)
         if (result) {
           if (result.id !== id || result.peer !== owner.peer || result.scope !== frame.scope) throw Error('workspace_receipt_mismatch')
@@ -117,6 +130,7 @@ function openLink(spool, bootCommit, { clock = Date.now, protectedHeartbeats = f
     } finally {
       remove(sent)
       remove(reply)
+      if (progress) remove(progress)
       if (probe && (fs.existsSync(sent) || fs.existsSync(reply))) throw Error('workspace_preflight_exchange_unconfirmed')
     }
   }
@@ -161,10 +175,23 @@ function openLink(spool, bootCommit, { clock = Date.now, protectedHeartbeats = f
               if (abort.signal.aborted || clock() >= value.deadline || !fs.existsSync(source)) cancel.abort()
             }, 125)
             const response = { id, peer, scope: value.frame.scope }
+            let sequence = 0, lastStage = null, stageIdentity
+            const onProgress = stage => {
+              if (value.frame.action !== 'chat/embedded' || !PROGRESS.has(stage) || stage === lastStage ||
+                  sequence >= 32 || cancel.signal.aborted || !fs.existsSync(source)) return
+              lastStage = stage
+              const event = { ...response, sequence: ++sequence, stage }
+              const file = progressFile(id)
+              try {
+                if (stageIdentity) updateSlot(file, stageIdentity, encode(event))
+                else { write(file, event); stageIdentity = slotIdentity(file) }
+                if (!fs.existsSync(source)) remove(file)
+              } catch (_) { /* A missed progress notification does not confirm or replace the result. */ }
+            }
             try {
               try {
                 if (!allow(value.frame)) throw Error('workspace_disabled')
-                response.body = await handler(value.frame, cancel.signal)
+                response.body = await handler(value.frame, cancel.signal, onProgress)
                 if (!allow(value.frame)) throw Error('workspace_disabled')
               }
               catch (error) { response.error = /^[a-z_]{1,70}$/.test(error.message) ? error.message : 'workspace_command_unconfirmed' }

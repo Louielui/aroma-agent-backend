@@ -809,7 +809,7 @@ function createApp (options = {}) {
   const operatorJson = express.json({ limit: '3mb' })
   const workspaceJson = express.json({ limit: '3mb' })
   app.use('/api/v1/browser-operator', requireServiceToken, (req,res,next)=>req.headers.origin?res.status(403).json({error:'native_broker_required'}):next())
-  app.use((req, res, next) => (req.path === '/api/v1/browser-operator' ? operatorJson : req.path === '/api/v1/demo/image-intake' ? imageJson : req.path === '/api/v1/demo/workspace/work/request' ? workspaceJson : ordinaryJson)(req, res, next))
+  app.use((req, res, next) => (req.path === '/api/v1/browser-operator' ? operatorJson : req.path === '/api/v1/demo/image-intake' ? imageJson : ['/api/v1/demo/workspace/work/request', '/api/v1/demo/unified-chat'].includes(req.path) ? workspaceJson : ordinaryJson)(req, res, next))
   app.use(express.urlencoded({ extended: false }))
 
   // ── OWNER AUTHENTICATION ──────────────────────────────────────────────────────

@@ -22,33 +22,36 @@ function createWorkspaceRuntime({ db, inference, work, buildMessages }) {
     return { ...row, timeline: JSON.parse(row.timeline) }
   }
 
-  async function chat(scope, body, memory, signal) {
-    const row = get(scope, body.conversationId)
-    if (occupied.has(row.id)) throw Error('workspace_conversation_busy')
-    if (row.timeline.length >= 16) throw Error('workspace_conversation_limit')
+  async function infer(body, history, memory, signal, onProgress) {
     const model = MODELS[body.mode]
     if (!model || typeof body.text !== 'string' || !body.text.trim() || body.text.length > 1800 || !Array.isArray(memory)) {
       throw Error('workspace_command_invalid')
     }
+    const hits = memory.slice(0, 4)
+    const request = buildMessages(history, body.text, { hits })
+    const receipt = await inference.ask(body.mode, request, onProgress, { files: [], signal })
+    signal?.throwIfAborted()
+    if (!receipt?.engine || model.model !== receipt.engine.model || model.engine !== receipt.engine.engine ||
+        (body.mode === '9b' ? receipt.engine.thinking !== 'off' : !['on', 'native'].includes(receipt.engine.thinking)) ||
+        typeof receipt.result?.answer !== 'string' || !receipt.result.answer.trim()) throw Error('workspace_engine_identity_unconfirmed')
+    return { query: body.text, answer: receipt.result.answer, engine: receipt.engine, timing: receipt.timing,
+      retrieval: { hits }, inferenceMs: receipt.result.totalMs, firstAnswerMs: receipt.result.firstAnswerMs }
+  }
+
+  async function chat(scope, body, memory, signal) {
+    const row = get(scope, body.conversationId)
+    if (occupied.has(row.id)) throw Error('workspace_conversation_busy')
+    if (row.timeline.length >= 16) throw Error('workspace_conversation_limit')
     occupied.add(row.id)
     try {
-      const hits = memory.slice(0, 4)
       const history = row.timeline.flatMap(turn => [{ role: 'user', content: turn.query }, { role: 'assistant', content: turn.answer }])
-      const request = buildMessages(history, body.text, { hits })
-      const receipt = await inference.ask(body.mode, request, () => {}, { files: [], signal })
-      signal?.throwIfAborted()
-      if (!receipt?.engine || model.model !== receipt.engine.model || model.engine !== receipt.engine.engine ||
-          (body.mode === '9b' ? receipt.engine.thinking !== 'off' : !['on', 'native'].includes(receipt.engine.thinking)) ||
-          typeof receipt.result?.answer !== 'string' || !receipt.result.answer.trim()) throw Error('workspace_engine_identity_unconfirmed')
-      const turn = { query: body.text, answer: receipt.result.answer, engine: receipt.engine,
-        timing: receipt.timing, retrieval: { hits }, inferenceMs: receipt.result.totalMs,
-        firstAnswerMs: receipt.result.firstAnswerMs }
+      const turn = await infer(body, history, memory, signal, () => {})
       save.run(row.timeline.length ? row.label : body.text.slice(0, 28), JSON.stringify([...row.timeline, turn]), row.id, scope)
       return turn
     } finally { occupied.delete(row.id) }
   }
 
-  return async function runtime({ action, scope, body, memory }, signal) {
+  return async function runtime({ action, scope, body, memory }, signal, onProgress = () => {}) {
     if (!/^[a-f0-9]{64}$/.test(scope)) throw Error('workspace_owner_scope_invalid')
     signal?.throwIfAborted()
     if (action === 'chats/list') return { chats: list.all(scope) }
@@ -60,6 +63,14 @@ function createWorkspaceRuntime({ db, inference, work, buildMessages }) {
       return { id }
     }
     if (action === 'chat') return chat(scope, body, memory, signal)
+    if (action === 'chat/embedded') {
+      if (Object.keys(body).sort().join() !== 'history,mode,text' || !Array.isArray(body.history) || body.history.length > 16 ||
+          body.history.some(row => !row || Object.keys(row).sort().join() !== 'content,role' ||
+            !['user', 'assistant'].includes(row.role) || typeof row.content !== 'string' || row.content.length > 1200)) {
+        throw Error('workspace_command_invalid')
+      }
+      return infer(body, body.history, memory, signal, onProgress)
+    }
     if (action === 'unload') { await inference.close(); return { unloaded: true } }
     if (action === 'work/file') {
       const result = work.artifact(body.id, body.name, scope)
@@ -75,4 +86,4 @@ function createWorkspaceRuntime({ db, inference, work, buildMessages }) {
   }
 }
 
-module.exports = { createWorkspaceRuntime }
+module.exports = { createWorkspaceRuntime, MODELS }

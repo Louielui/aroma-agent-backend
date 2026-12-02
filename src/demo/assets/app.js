@@ -57,6 +57,9 @@
     })
     imagePreview.classList.toggle('hidden', !pictures.length && !(active && active.imagePreparing))
     send.disabled = pending || brainSaving || (SUBSCRIPTION_CHAT && CENTRAL_MODELS && !brainReady) || !!(active && active.imagePreparing) || (!msg.value.trim() && !pictures.length) || !!(clientUpdates && clientUpdates.blocked())
+    if (unifiedChat && unifiedChat.mode(active) !== 'original' && !pictures.length && !forcedMode) {
+      send.disabled = pending || !!(active && active.imagePreparing) || (!msg.value.trim() && !unifiedChat.hasFiles(active)) || !!(clientUpdates && clientUpdates.blocked())
+    }
     imageFiles.disabled = pending
   }
   function normalizeImage(file) {
@@ -175,6 +178,7 @@
   var preparingSubmission = false
   var convs = []      // [{ id, title, history: [{role,text}], thread: HTMLElement }]
   var active = null
+  var unifiedChat = null
   var clientUpdates = window.XiangxiangClientUpdates && window.XiangxiangClientUpdates.mount(document, t, { state: function () { return { pending: pending || brainSaving, convs: convs, active: active, attachedKind: attachedKind } }, refresh: function () { autoGrow(); refreshImages() }, find: findConv, load: loadConversation, select: selectConversation, home: showHome })
   var topicController = window.XiangxiangTopics && window.XiangxiangTopics.mount(document, t, function (text) { if (pending || msg.value.trim()) return false; msg.value = text; autoGrow(); refreshImages(); msg.focus(); return true })
 
@@ -946,6 +950,7 @@
     markHome(false)
     showComposer(true)
     active = c
+    if (unifiedChat) unifiedChat.sync()
     if (SUBSCRIPTION_CHAT && CENTRAL_MODELS) { brainReady = false; brainSelection = null; loadChatModels() }
     if (c.loginDraft !== undefined && !msg.value) {
       msg.value = c.loginDraft
@@ -1155,6 +1160,7 @@
             // The same disclosure a live turn carries: who actually answered.
             if (m[i] && m[i].servedBy) labelServedBy(tEl, { servedBy: m[i].servedBy })
             if (m[i] && m[i].memorySources) appendMemorySources(tEl.body, m[i].memorySources)
+            if (unifiedChat && m[i]?.workspaceJobId) unifiedChat.showWork(tEl.body, m[i].workspaceJobId)
             c.history.push({ role: 'assistant', text: text })
           }
         }
@@ -1464,9 +1470,10 @@
       .then(function (data) { if (data.run && data.run.investigation) renderInvestigation(turnEl, data.run.investigation, id, data.run.enquiryApprovalId); else addMeta(turnEl.body, t('investigation.failed')) })
       .catch(function () { addMeta(turnEl.body, t('investigation.failed')) })
   }
-  function addTyping (conv) {
+  function addTyping (conv, local) {
     var tEl = turn('bot', conv)
     var dots = el('div', 'typing')
+    if (local) dots.setAttribute('data-unified-loading', 'true')
     dots.appendChild(el('i')); dots.appendChild(el('i')); dots.appendChild(el('i'))
     tEl.body.appendChild(dots)
     var waited = el('div', 'wait-note work-waiting')
@@ -1591,7 +1598,7 @@
       var isBusySnapshot = !!typing || !!(target && target.classList.contains('is-working'))
       bar.className = 'composer-activity' + (isBusySnapshot ? ' is-working' : '')
       var heading = target && target.querySelector('.work-activity-state')
-      var text = typing ? t('workActivity.thinking') : isBusySnapshot ? t('workActivity.working') : heading ? heading.textContent : ''
+      var text = typing ? (typing.getAttribute?.('data-unified-loading') === 'true' ? t('unifiedChat.waiting') : t('workActivity.thinking')) : isBusySnapshot ? t('workActivity.working') : heading ? heading.textContent : ''
       if (label.textContent !== text) label.textContent = text
       phase.textContent = isBusySnapshot && heading ? heading.textContent : ''
       reveal.textContent = t('workActivity.open'); reveal.hidden = !target
@@ -2177,8 +2184,11 @@
     var pictures = (active.pendingImages || []).slice()
     if (active.imagePreparing) return
     if (pictures.length && (carry || forcedMode)) { imageNotice(t('imageChat.context')); return }
+    var useUnified = unifiedChat && unifiedChat.mode(active) !== 'original' && !carry && !forcedMode && !pictures.length
+    var documentFiles = unifiedChat && unifiedChat.hasFiles(active)
+    if (documentFiles && !useUnified) { imageNotice(t('unifiedChat.workRequiresFlash')); return }
     var inputDraft = msg.value
-    var text = inputDraft.trim() || (pictures.length ? t('imageChat.defaultRequest') : '')
+    var text = inputDraft.trim() || (pictures.length ? t('imageChat.defaultRequest') : documentFiles ? t('unifiedChat.fileRequest') : '')
     if (!text) return
     var conv = active
     // Claim the draft before awaiting checks. The ordinary pending guard starts at dispatch.
@@ -2191,7 +2201,7 @@
         finally { setPending(false) }
         if (!linked || active !== conv) return
       }
-      if (SUBSCRIPTION_CHAT && CENTRAL_MODELS) {
+      if (!useUnified && SUBSCRIPTION_CHAT && CENTRAL_MODELS) {
         await loadChatModels()
         if (!brainReady || active !== conv) return
       }
@@ -2217,7 +2227,7 @@
     // Pending replies belong to their originating conversation, even after a switch.
     conv.working = true
     renderConvList()
-    var typing = addTyping(conv)
+    var typing = addTyping(conv, useUnified)
     var websiteRequestId = window.crypto && window.crypto.randomUUID ? window.crypto.randomUUID() : null
     var statusBusy = false
     var websitePoll = websiteRequestId && setInterval(function () {
@@ -2254,10 +2264,11 @@
         SUBSCRIPTION_CHAT && chatLevel ? { chatLevel: chatLevel.value, chatModel: chatModel } : {}))
     }
     var localMeasurement = LOCAL_BRAIN && !pictures.length ? XiangxiangTopics.startTiming() : null
-    var response = pictures.length ? fetch('/api/v1/demo/image-intake', requestOptions) : fetch('/api/v1/demo/intake', requestOptions)
+    var restoredUnifiedDraft = false
+    var response = useUnified ? unifiedChat.request(conv, text) : pictures.length ? fetch('/api/v1/demo/image-intake', requestOptions) : fetch('/api/v1/demo/intake', requestOptions)
     if (topicController) topicController.submitted()
     response.then(async function (r) {
-      if((r.headers.get('content-type')||'').includes('text/event-stream'))return XiangxiangTopics.readStream(r,typing.root,t,localMeasurement)
+      if((r.headers.get('content-type')||'').includes('text/event-stream'))return XiangxiangTopics.readStream(r,typing.root,t,localMeasurement,useUnified ? unifiedChat.progress : null)
       return r.json().catch(function () { return {} }).then(function (j) { return { status: r.status, body: j } })
     }).then(function (o) {
       stopWebsitePoll()
@@ -2286,6 +2297,8 @@
           : (o.body && (o.body.demoOutcome === 'execution_proposal' || o.body.demoOutcome === 'clarification')) ? 'proposal'
             : previousLane
       if (pictures.length && o.status !== 200) conv.pendingImages = pictures
+      if (useUnified && o.status === 200 && documentFiles) unifiedChat.clear(conv)
+      if (useUnified && o.status !== 200) restoreUnifiedDraft()
       var renderedTurn = render(o.status, o.body, conv)
       labelServedBy(renderedTurn, o.body)
       if (localMeasurement && o.status === 200) XiangxiangTopics.markRendered(renderedTurn, o.body, localMeasurement)
@@ -2301,6 +2314,7 @@
       typing.stopWaiting()
       if (typing.root.parentNode) typing.root.parentNode.removeChild(typing.root)
       if (pictures.length) conv.pendingImages = pictures
+      if (useUnified) restoreUnifiedDraft()
       addError(t('err.connection'), conv)
     }).then(function () {
       // Clear the working state after every response or transport failure.
@@ -2309,6 +2323,16 @@
       setPending(false)
       scroll()
     })
+    function restoreUnifiedDraft () {
+      if (restoredUnifiedDraft) return
+      restoredUnifiedDraft = true
+      conv.history.pop()
+      conv.title = titleBefore
+      conv.unsaved = unsavedBefore
+      if (userTurn.root.parentNode) userTurn.root.parentNode.removeChild(userTurn.root)
+      if (active === conv) { msg.value = inputDraft; titleEl.textContent = conv.title; autoGrow() }
+      else conv.loginDraft = inputDraft
+    }
   }
 
   // Prefer the supplied message. Only an explicit server retryable flag adds
@@ -2432,30 +2456,12 @@
        ordering agrees rather than relying on that alone. */
     if (res.demoOutcome === 'execution_proposal') return renderProposal(res, conv)
 
-    /* THE DETERMINISTIC ENTRANCE — one sentence and a button, never a filled-in card.
-     *
-     * ORDER IS THE WHOLE FIX. This sat BELOW the clarification branch, so it was dead code
-     * on exactly the turn it exists for: `clarification` IS the model declining to produce
-     * a task, which is the case the deterministic entrance rescues. The offer was computed
-     * correctly, travelled to the browser, and was thrown away here.
-     *
-     * The Owner's condition, treated as necessary: a false trigger must cost one glance. A
-     * rendered card invites a reflex approval, and he has said plainly that he had been
-     * approving from memory rather than from what was on the screen. Nothing exists at this
-     * point — no Task, no Proposal, no sealed order. Pressing the button is what creates. */
+    // An offer is one sentence and a button. It creates nothing until the Owner acts.
     var terminalRead = !!(res.website || res.investigation || res.error)
     if (res.workRequestOffer && !terminalRead) return renderOffer(res.workRequestOffer, conv)
-    /* ⛔ AND THE SETTINGS OFFER, HERE — BEFORE the clarification branch, for the same reason
-       the work-order offer is. HR-7: the server computed this correctly and the browser threw
-       it away, which is a whole failure however green the suite is. Caught at the served
-       string, not by a test. */
+    // Show settings offers before generic clarification, where they would be lost.
     if (res.settingsOffer) return renderSettingsOffer(res.settingsOffer, conv)
-    /* ⛔ AFTER BOTH OFFERS, BEFORE ORDINARY CHAT. A complete request has already returned
-       above, so reaching here means the server found a clear work request with one thing
-       missing — the case that used to fall through into ordinary chat and look like she had
-       not understood him at all. It asks one question and creates nothing. */
-    /* ⛔ BEFORE the generic question. When the server recognised the page he named, asking
-       「你想改哪個檔？」 anyway would be pretending not to know. */
+    // A verified target or a specific missing item takes precedence over generic clarification.
     if (res.workRequestResolution && !terminalRead) return renderTargetResolution(res.workRequestResolution, conv)
     if (res.workRequestClarification && !terminalRead) return renderWorkRequestClarification(res.workRequestClarification, conv)
 
@@ -2464,6 +2470,8 @@
       var chatTurn = addBot(res.reply || '', conv)
       if (res.adviceBasis) appendAdviceBasis(chatTurn.body, res.adviceBasis)
       if (res.memorySources) appendMemorySources(chatTurn.body, res.memorySources)
+      if (typeof res.verifiedCalculation?.value === 'string') addMeta(chatTurn.body, t('unifiedChat.calculated'))
+      if (res.workspaceJobId && unifiedChat) unifiedChat.showWork(chatTurn.body, res.workspaceJobId)
       if (res.hrRecheckOffer && topicController) topicController.recheckOffer(chatTurn.body, res.hrRecheckOffer)
       if (res.followUpOffer && topicController) topicController.offer(chatTurn.body, res.followUpOffer)
       if (res.historySaved === false) addMeta(chatTurn.body, t('workflow.historyFailed'))
@@ -2472,23 +2480,12 @@
     return addError(t('err.unknownShape', { id: res.requestId || t('err.none') }), conv)
   }
 
-  // A pick is not a promise: if the chosen provider fails, the orchestrator falls back to
-  // Claude, so the reply may not come from whoever the Owner selected. The label reads the
-  // SERVER's report of what actually answered — never the local pick.
-  // ⛔ THE MODEL ID IS THE LABEL NOW, NOT THE PROVIDER FAMILY.
-  //
-  // 「香香（Claude）」 was true on every turn for a fortnight and told the Owner nothing: the
-  // Claude behind it was `claude-haiku-4-5-20251001`, the smallest model on the account, and
-  // no screen anywhere said so (HR-62). The family name is kept as a prefix because he reads
-  // it at a glance, and the id is appended because that is the part he could not see.
-  //
-  // ⛔ LEGACY TURNS ARE NOT BACKFILLED. Conversations recorded before this change stored the
-  // PROVIDER ('claude' | 'openai'). Those rows genuinely do not know which model answered, so
-  // they keep rendering the family name alone. Guessing 「it was probably haiku」 would put an
-  // invented fact on the screen, which is the whole defect being fixed.
+    // A pick is not a promise: use the server receipt. Historical provider-only turns have no model ID.
   var LEGACY_PROVIDERS = { claude: 1, openai: 1 }
   function servedByName (servedBy) {
     if (servedBy === 'local:qwen3.5:9b') return t('phase1.original')
+    if (servedBy === 'local-workspace:qwen3.5:9b') return t('unifiedChat.nine')
+    if (servedBy === 'local-workspace:qwen3.8-flash-next-iq3_s') return t('unifiedChat.flash')
     if (LEGACY_PROVIDERS[servedBy]) {
       return servedBy === 'openai' ? t('provider.gpt') : t('provider.claude')
     }
@@ -3731,6 +3728,7 @@
       .finally(function () { btn.disabled = !setState.loaded })
   })
 
+  if (window.XiangxiangUnifiedChat) unifiedChat = window.XiangxiangUnifiedChat.mount(t, function () { return active }, refreshImages)
   send.disabled = true
   autoGrow()
   newConversation(false)

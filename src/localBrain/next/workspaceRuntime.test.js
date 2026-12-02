@@ -10,6 +10,13 @@ const { openLink } = require('./workspaceLink')
 const { createWorkspaceRuntime } = require('./workspaceRuntime')
 const { grounding } = require('./workspace')
 
+test('the Owner resume command chooses active recovery or probe-only standby and refuses stale activation', () => {
+  const { recoveryAction } = require('../../../scripts/localBrain/ownerWorkspace.cjs')
+  assert.equal(recoveryAction('resume', null, 'current boot'), 'prepare')
+  assert.equal(recoveryAction('resume', 'current boot', 'current boot'), 'start')
+  assert.throws(() => recoveryAction('resume', 'prior boot', 'current boot'), /workspace_stale_activation_requires_native_recovery/)
+})
+
 test('canonical memory is checked again before passing only current private Owner quotations', async () => {
   const base = { scope: 'private:owner', status: 'active', text: 'confirmed quote', version: 2, source: { id: 'owner-source' } }
   const hit = id => ({ id, version: 2, scope: 'private:owner', text: 'confirmed quote', provenance: { id: 'owner-source' } })
@@ -60,4 +67,30 @@ test('the signed local relay binds chat and jobs to one Owner scope, model ident
   await assert.rejects(call('work/approve', { id }), /workspace_command_invalid/)
   await assert.rejects(openLink(root, 'b'.repeat(40)).request({ action: 'chats/list', scope: owner, body: {} }),
     /workspace_local_companion_unavailable/)
+})
+
+test('signed embedded progress and history cross the real local relay without changing workspace timelines', async t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'embedded-chat-'))
+  const db = new DatabaseSync(':memory:')
+  const delay = require('node:timers/promises').setTimeout
+  for (const name of ['requests', 'responses']) fs.mkdirSync(path.join(root, name))
+  fs.writeFileSync(path.join(root, 'key.hex'), 'e'.repeat(64))
+  const link = openLink(root, 'a'.repeat(40)), abort = new AbortController(), seen = []
+  const history = [{ role: 'user', content: 'Use the first quantity.' }]
+  const runtime = createWorkspaceRuntime({ db, buildMessages: rows => rows, work: {},
+    inference: { ask: async (_model, messages, progress) => {
+      assert.deepEqual(messages, history)
+      progress('model_loading'); await delay(350)
+      progress('raw_provider_output'); progress('thinking'); await delay(350)
+      return { engine: { model: 'qwen3.8-flash-next-iq3_s', engine: 'strata', thinking: 'native' }, result: { answer: 'fixture answer' } }
+    } } })
+  const serving = link.serve(runtime, abort)
+  t.after(async () => { abort.abort(); await serving; db.close(); fs.rmSync(root, { recursive: true, force: true }) })
+  const frame = { action: 'chat/embedded', scope: '1'.repeat(64), body: { text: 'Follow-up', mode: 'flash', history }, memory: [] }
+  const result = await link.request(frame, undefined, { onProgress: v => seen.push(v) })
+  assert.equal(result.answer, 'fixture answer')
+  assert.deepEqual(seen, ['model_loading', 'thinking'])
+  assert.equal(db.prepare('SELECT COUNT(*) AS n FROM workspace_chats').get().n, 0)
+  assert.ok(!fs.readdirSync(path.join(root, 'responses')).some(f => f.endsWith('.stage.json')))
+  await assert.rejects(link.request({ ...frame, body: { ...frame.body, history: [{ role: 'system', content: 'invalid' }] } }), /workspace_command_invalid/)
 })

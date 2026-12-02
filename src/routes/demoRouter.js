@@ -447,8 +447,11 @@ function createDemoRouter ({ workspaceGateway = null, dailyDialogue = null, getA
   try { experiment=require('../localBrain/next/experiment').configured() }
   catch (_) { /* A missing experiment spool must leave the original chat available. */ }
   require('../localBrain/next/experimentRoute').register(router,demoGuard,ownerSessionIdOf,experiment)
-  require('../localBrain/next/workspaceRoute').registerWorkspace(router, demoGuard, ownerSessionIdOf,
-    require('../localBrain/next/workspace').configured(workspaceGateway))
+  const workspace = require('../localBrain/next/workspace').configured(workspaceGateway)
+  require('../localBrain/next/workspaceRoute').registerWorkspace(router, demoGuard, ownerSessionIdOf, workspace)
+  if (process.env.XIANGXIANG_UNIFIED_CHAT === 'on') {
+    require('../localBrain/next/embeddedChat').registerEmbeddedChat(router, demoGuard, ownerSessionIdOf, workspace, conversationStore)
+  }
   router.get('/demo', demoGuard, (req, res) => {
     res.type('html').send(DEMO_HTML)
   })

@@ -76,3 +76,9 @@ Heartbeat contents are written in place, preserving the protected DACL and
 identity. An unexpected replacement stops the companion. The next Owner
 startup validates existing slots and creates a missing slot with the protected
 DACL set at creation.
+
+The unified chat candidate also accepts `ownerWorkspace.cjs resume <candidate> <deployment>`
+in a regular Owner terminal. The command verifies the deployment evidence and
+chooses active recovery on an already approved boot or standby when no activation
+marker exists. A marker left by a prior boot requires the same native `recover`
+procedure. Native `enable` still uses fresh evidence when starting a new boot.

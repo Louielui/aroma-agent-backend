@@ -87,10 +87,19 @@ async function nativeReview(work, signal, isActive) {
   } finally { input.close() }
 }
 
+function recoveryAction(verb, current, stamp) {
+  if (verb === 'resume') {
+    if (current === stamp) return 'start'
+    if (current === null) return 'prepare'
+    throw Error('workspace_stale_activation_requires_native_recovery')
+  }
+  return verb
+}
+
 async function main([verb, ...args]) {
   if (process.platform !== 'win32' || !process.stdin.isTTY || !process.stdout.isTTY ||
       path.resolve(os.userInfo().homedir).toLowerCase() !== path.resolve(OWNER).toLowerCase()) throw Error('native_owner_terminal_required')
-  if (!((verb === 'start' && args.length === 0) || (verb === 'prepare' && args.length === 2))) {
+  if (!((verb === 'start' && args.length === 0) || (['prepare', 'resume'].includes(verb) && args.length === 2))) {
     throw Error('workspace_command_invalid')
   }
   const state = path.join(OWNER, 'AppData', 'Local', 'XiangxiangOwnerWorkspace')
@@ -103,17 +112,17 @@ async function main([verb, ...args]) {
   const marker = workspaceControl()
   const isActive = () => { try { return marker.current() === stamp } catch { return false } }
   const spool = path.join(PILOT, 'spool')
+  const selected = recoveryAction(verb, marker.current(), stamp)
   let preparation = null
-  if (verb === 'start') {
-    if (!isActive()) throw Error('workspace_disabled')
-  } else {
-    if (marker.current() !== null) throw Error('workspace_preflight_not_permitted')
+  if (verb !== 'start') {
     const [candidate, deployment] = args
     const row = readDeploymentEvidence(promotionDirectory(), deployment)
     const tree = command(PRODUCTION, ['rev-parse', 'HEAD^{tree}'])
     verifyDeployment(row.data, { candidate, deployment, boot: shaOfBoot, tree })
-    preparation = binding({ deployment, receiptSha256: row.digest, bootedAt: live.bootedAt })
+    if (selected === 'prepare') preparation = binding({ deployment, receiptSha256: row.digest, bootedAt: live.bootedAt })
   }
+  if (selected === 'start' && !isActive()) throw Error('workspace_disabled')
+  if (selected === 'prepare' && marker.current() !== null) throw Error('workspace_preflight_not_permitted')
 
   checkedAssets(ROOT, require('./ownerWorkspaceAssets.json'))
   privateState(state)
@@ -159,7 +168,10 @@ async function main([verb, ...args]) {
     } catch (error) { stop(); await close(); throw error }
   }
   try {
-    if (preparation) console.log('Owner workspace standby. Only the synthetic channel probe is available. Ctrl+C stops standby.')
+    if (preparation) {
+      console.log('Owner workspace standby. Only the synthetic channel probe is available. Ctrl+C stops standby.')
+      if (verb === 'resume') console.log('Native Owner enable is required for this boot. Use the same verified candidate and deployment.')
+    }
     await runWorkspaceCompanion({ link, marker, stamp, preparation, openRuntime, abort,
       lockPath: path.join(state, 'workspace-owner.lock'),
       async confirmBoot() {
@@ -192,4 +204,4 @@ if (require.main === module) main(process.argv.slice(2)).catch(error => {
   process.exitCode = 1
 })
 
-module.exports = { checkedAssets }
+module.exports = { checkedAssets, recoveryAction }
