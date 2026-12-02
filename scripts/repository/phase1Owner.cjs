@@ -19,13 +19,44 @@ function argumentsOf([operation, candidate, deployment, ...extra]) {
   return { operation, candidate, deployment }
 }
 
-function readEvidence(file) {
-  const stat = fs.lstatSync(file)
-  if (!stat.isFile() || stat.isSymbolicLink() || stat.nlink !== 1 || stat.size > 2000000 ||
-      fs.realpathSync(file).toLowerCase() !== path.resolve(file).toLowerCase()) throw Error('phase1_evidence_invalid')
-  const bytes = fs.readFileSync(file)
-  return { data: JSON.parse(bytes.toString('utf8')), digest: createHash('sha256').update(bytes).digest('hex') }
+function readEvidence(file, maxBytes = 2000000) {
+  const identity = stat => stat.isFile() && stat.nlink === 1n &&
+    stat.size > 0n && stat.size <= BigInt(maxBytes)
+  const same = (before, after) => identity(after) &&
+    ['dev', 'ino', 'size', 'mtimeNs', 'ctimeNs'].every(field => before[field] === after[field])
+  const staysAtPath = () => fs.realpathSync(file).toLowerCase() === path.resolve(file).toLowerCase()
+  const invalid = () => Error('phase1_evidence_invalid')
+  let fd
+  try {
+    const before = fs.lstatSync(file, { bigint: true })
+    if (!identity(before) || !staysAtPath()) throw invalid()
+    fd = fs.openSync(file, fs.constants.O_RDONLY)
+    if (!same(before, fs.fstatSync(fd, { bigint: true }))) throw invalid()
+
+    // Allocate only the validated length. Recheck the handle and its name
+    // before parsing so growth, replacement and partial reads fail closed.
+    const bytes = Buffer.alloc(Number(before.size))
+    for (let at = 0; at < bytes.length;) {
+      const received = fs.readSync(fd, bytes, at, bytes.length - at, at)
+      if (!received) throw invalid()
+      at += received
+    }
+    if (!same(before, fs.fstatSync(fd, { bigint: true })) ||
+        !same(before, fs.lstatSync(file, { bigint: true })) || !staysAtPath()) throw invalid()
+    const data = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(bytes))
+    return { data, digest: createHash('sha256').update(bytes).digest('hex') }
+  } catch {
+    throw invalid()
+  } finally {
+    if (fd !== undefined) fs.closeSync(fd)
+  }
 }
+
+function readDeploymentEvidence(artifacts, deployment) {
+  if (!ID.test(deployment)) throw Error('phase1_evidence_invalid')
+  return readEvidence(path.join(artifacts, 'runs', deployment + '.json'), 4 * 1024 * 1024)
+}
+
 
 function verifyDeployment(row, { candidate, deployment, boot, tree }) {
   if (!SHA.test(boot) || !SHA.test(tree) || row.id !== deployment || row.state !== 'complete' || !row.authorizationId ||
@@ -62,7 +93,7 @@ async function main() {
   let locked = false
 
   async function inspect({ operation, deployment, candidate }) {
-    const row = readEvidence(path.join(artifacts, 'runs', deployment + '.json'))
+    const row = readDeploymentEvidence(artifacts, deployment)
     const before = marker.current()
     if (operation !== 'enable') {
       // The original, verified deployment owns the marker even after a
@@ -138,4 +169,4 @@ if (require.main === module) main().catch(error => {
   console.error(/^[a-z_]+$/.test(error.message) ? error.message : 'phase1_entry_unavailable')
   process.exitCode = 1
 })
-module.exports = { argumentsOf, verifyDeployment, shutdownState }
+module.exports = { argumentsOf, readEvidence, readDeploymentEvidence, verifyDeployment, shutdownState }
