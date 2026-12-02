@@ -66,4 +66,3 @@ test('full change at the tail changes the fingerprint and cannot alter the boot 
   assert.notEqual(changed.digest,initial.digest)
   assert.throws(() => verifyDeployment(changed.data,expected), /phase1_deployment_unconfirmed/)
 })
-

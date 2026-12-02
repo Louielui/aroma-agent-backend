@@ -2,8 +2,9 @@
 
 const path = require('node:path')
 const { createHash } = require('node:crypto')
-const { PILOT, control, formalSource } = require('./experimentControl')
-const { openLink } = require('./workspaceLink')
+const { PILOT, workspaceControl, workspaceStamp, formalSource } = require('./experimentControl')
+const { openLink, isProbe } = require('./workspaceLink')
+const { startProbeWatcher } = require('./workspacePreflight')
 const { OWNER } = require('../../memory/governed')
 
 function grounding(gateway) {
@@ -27,27 +28,29 @@ function grounding(gateway) {
   }
 }
 
-function configured(gateway) {
-  if (!formalSource(path.resolve(__dirname, '../../..'))) return null
-  const sha = require('../../governance/bootCommit').BOOT_COMMIT
-  const marker = control(PILOT)
+function createWorkspaceAccess({ boot, bootedAt, marker, link, gateway }) {
   const active = () => {
-    try { return Boolean(sha) && marker.current() === sha } catch { return false }
-  }
-  let link
-  function current() {
-    if (!active()) throw Error('workspace_disabled')
-    return link ||= openLink(path.join(PILOT, 'spool'), sha)
+    try { return Boolean(boot) && marker.current() === workspaceStamp(boot, bootedAt) } catch { return false }
   }
   return { active, recall: grounding(gateway), ready: () => {
-    try { return Boolean(current().ready()) } catch { return false }
+    try { return active() && link().ready() } catch { return false }
   }, request(frame, signal) {
-    if (!active()) throw Error('workspace_disabled')
-    // The formal route admits only the global Owner session. Keep that single
+    if (!active() || isProbe(frame.action)) throw Error('workspace_disabled')
+    // The formal route admits only the global Owner session. Keep this
     // principal's workspace stable when the browser session is renewed.
     const scope = createHash('sha256').update('owner-workspace-v1\nprivate:owner').digest('hex')
-    return current().request({ ...frame, scope }, signal)
+    return link().request({ ...frame, scope }, signal)
   } }
 }
 
-module.exports = { configured, grounding }
+function configured(gateway) {
+  if (!formalSource(path.resolve(__dirname, '../../..'))) return null
+  const { BOOT_COMMIT: boot, BOOTED_AT: bootedAt } = require('../../governance/bootCommit')
+  const marker = workspaceControl(PILOT)
+  let channel
+  const link = () => channel ||= openLink(path.join(PILOT, 'spool'), boot, { protectedHeartbeats: true })
+  if (boot) startProbeWatcher({ link, marker, bootedAt, pid: process.pid })
+  return createWorkspaceAccess({ boot, bootedAt, marker, link, gateway })
+}
+
+module.exports = { configured, grounding, createWorkspaceAccess }
