@@ -58,6 +58,11 @@ async function loadOperations(){
   area.append(node('p',L.mailCoverage+' · '+(d.history.state==='completed'?L.historyComplete:d.history.state==='running'?L.historyRunning:d.history.state==='not_started'?L.historyNotStarted:L.unavailable)+(d.history.retained!==null&&d.history.retained!==undefined?' · '+L.retainedOriginals+' '+d.history.retained:'')))
   const backupState={verified:L.backupVerified,running:L.backupRunning,failed:L.backupFailed,not_started:L.notMeasured,not_measured:L.notMeasured,unavailable:L.unavailable}
   area.append(node('h3',L.backupStatus),node('p',backupState[d.backup.state]||L.unavailable),node('p',L.backupHelp))
+  if(d.backup.ownerAlert || d.backup.recoveryPointStale){
+    const warning=node('p',[L.backupStatus,d.backup.ownerAlert,d.backup.recoveryPointStale?'recovery_point_over_24h_or_unknown':null].filter(Boolean).join(' · '))
+    warning.setAttribute('role','alert')
+    area.append(warning)
+  }
   const backupTrigger={scheduled:L.backupScheduled,manual:L.backupManual}
   area.append(node('p',L.backupAttempt+' · '+(backupTrigger[d.backup.trigger]||L.notMeasured)))
   if(d.backup.lastSucceededAt)area.append(node('p',L.backupProof+' · '+(backupTrigger[d.backup.lastSucceededTrigger]||L.notMeasured)))

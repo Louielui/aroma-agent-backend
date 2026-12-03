@@ -123,6 +123,11 @@ async def verify_restore(source):
 
 
 async def backup_and_verify(destination):
+    from backupProtection import guarded
+    return await guarded(destination, _backup_and_verify)
+
+
+async def _backup_and_verify(destination):
     from backupRecovery import stage_recovery, seal_recovery, restore_sealed_recovery
     # Copy the durable queue first. Receipts drained before the database snapshot can
     # then be replayed idempotently; a post-snapshot queue copy could silently omit them.
@@ -154,10 +159,12 @@ async def backup_and_verify(destination):
         start = begin("restore_files")
         recovery, files = restore_sealed_recovery(sealed, str(pathlib.Path(staged["directory"])) + ".restore")
         complete(start)
-    except BaseException:
+    except BaseException as exc:
+        exc.backup_phase = phase
         print(encode({"event": "BACKUP_PHASE", "version": 1, "phase": phase, "state": "failed"}), file=sys.stderr, flush=True)
         raise
     return {"saved": saved, "restored": proof, "path": str(pathlib.Path(staged["directory"]) / "canonical.json"),
+            "canonicalFileSha256": sealed.manifest["canonical"]["sha256"],
             "recovery": recovery, "filesRestored": files, "timingMs": timings}
 
 
