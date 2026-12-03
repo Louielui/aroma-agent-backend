@@ -57,7 +57,7 @@ function install({audit=()=>{}}={}){
   return permitted.run(u,()=>originalFetch(input,{...options,redirect:'error'}))
  };restore.push(()=>{global.fetch=originalFetch})
  const digest=file=>crypto.createHash('sha256').update(fs.readFileSync(file)).digest('hex')
- const hashes=new Map(['structured.py','backupStructured.py','backupRecovery.py','backupManifestLimits.json'].map(name=>{const file=path.join(root,'scripts','memory',name);return[file,digest(file)]}))
+ const hashes=new Map(['structured.py','backupStructured.py','backupRecovery.py','backupManifestLimits.json','backupProtection.py','backupPoolCounters.py','backupAllocation.py'].map(name=>{const file=path.join(root,'scripts','memory',name);return[file,digest(file)]}))
  for(const key of ['spawn','spawnSync','exec','execSync','execFile','execFileSync','fork']){
   const original=child[key];child[key]=function(command,args,options){
    if(key!=='spawn'||!allowedChild(command,args,options)||[...hashes].some(([file,hash])=>digest(file)!==hash))return deny('child_process')
