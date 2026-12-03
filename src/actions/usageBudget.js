@@ -77,7 +77,9 @@ const LOCK_RETEST_PROFILE=Object.freeze({id:'b7b59443-936c-4e89-a407-3024db2315c
 // Inert roster-evidence retest; only a separately approved authenticated activation creates capacity.
 const ROSTER_EVIDENCE_PROFILE=Object.freeze({id:'5e1679c2-0777-462d-9dcb-f12898547595',identity:'owner-roster-evidence-acceptance-20261114',model:'claude-opus-5-5',effort:'medium',turns:1,helper:6,website:0})
 const localAcceptance=require('./localAcceptancePolicy'),LOCAL_ACCEPTANCE_PROFILE=localAcceptance.PROFILE,LOCAL_BOUNDARY_PROFILE=localAcceptance.BOUNDARY_PROFILE,LOCAL_CODING_PROFILE=localAcceptance.CODING_PROFILE
-function isAcceptanceRoot(id){return id===LOCAL_CODING_PROFILE.id||id===LOCAL_BOUNDARY_PROFILE.id||id===LOCAL_ACCEPTANCE_PROFILE.id||id===PROFILE.id||id===UNDERSTANDING_PROFILE.id||id===ADVICE_PROFILE.id||id===PRIORITY_PROFILE.id||id===CONVERSATION_PROFILE.id||id===GOAL_PROFILE.id||id===CLARITY_PROFILE.id||id===PLANNING_PROFILE.id||id===CONTINUATION_PROFILE.id||id===MARKDOWN_PROFILE.id||id===DRAFT_PROFILE.id||id===HANDOFF_PROFILE.id||id===VERIFIER_PROFILE.id||id===EDIT_PROFILE.id||id===SCOPE_PROFILE.id||id===LEARNING_PROFILE.id||id===LATENCY_PROFILE.id||id===MEMORY_ARBITRATION_PROFILE.id||id===DELEGATION_LIST_PROFILE.id||id===DELEGATION_RETEST_PROFILE.id||id===SPEED_PROFILE.id||id===FOREGROUND_PROFILE.id||id===LEAN_PROFILE.id||id===LOCK_RETEST_PROFILE.id||id===ROSTER_EVIDENCE_PROFILE.id}
+const registeredReview=require('./sealedRepositoryReview')
+const reviewedWire=Symbol('reviewedWire')
+function isAcceptanceRoot(id){return id===registeredReview.ID||id===LOCAL_CODING_PROFILE.id||id===LOCAL_BOUNDARY_PROFILE.id||id===LOCAL_ACCEPTANCE_PROFILE.id||id===PROFILE.id||id===UNDERSTANDING_PROFILE.id||id===ADVICE_PROFILE.id||id===PRIORITY_PROFILE.id||id===CONVERSATION_PROFILE.id||id===GOAL_PROFILE.id||id===CLARITY_PROFILE.id||id===PLANNING_PROFILE.id||id===CONTINUATION_PROFILE.id||id===MARKDOWN_PROFILE.id||id===DRAFT_PROFILE.id||id===HANDOFF_PROFILE.id||id===VERIFIER_PROFILE.id||id===EDIT_PROFILE.id||id===SCOPE_PROFILE.id||id===LEARNING_PROFILE.id||id===LATENCY_PROFILE.id||id===MEMORY_ARBITRATION_PROFILE.id||id===DELEGATION_LIST_PROFILE.id||id===DELEGATION_RETEST_PROFILE.id||id===SPEED_PROFILE.id||id===FOREGROUND_PROFILE.id||id===LEAN_PROFILE.id||id===LOCK_RETEST_PROFILE.id||id===ROSTER_EVIDENCE_PROFILE.id}
 const SHAPES={usage_activate:['op'],usage_status:['op'],usage_pause:['op'],usage_close:['op'],usage_reconcile:['op'],usage_bind_turn:['op','turnId','conversationId']}
 SHAPES.usage_acceptance_activate=['op','rootId','predecessorHash']
 SHAPES.usage_local_acceptance_activate=['op','rootId','predecessorHash','commit']
@@ -93,13 +95,14 @@ function validScope(s){return !!s&&Object.keys(s).sort().join(',')===scopeKeys&&
 function developmentProfile(id){if(!ID.test(id||'')||isAcceptanceRoot(id))throw error('usage_profile_not_allowed');return{id,identity:'owner-repository-repair:'+id,turns:1,helper:8,website:0,models:[{model:'gpt-6.1-sol',effort:'high'},{model:'claude-sonnet-5-5',effort:'medium'}]}}
 function localDevelopmentProfile(id){if(!ID.test(id||'')||isAcceptanceRoot(id))throw error('usage_profile_not_allowed');return localAcceptance.registeredProfile(id)}
 function createUsageBudget(options){return buildUsageBudget(options).api}
-function buildUsageBudget({store,evidenceDir,now=Date.now,runtimeCommit=()=>require('../governance/bootCommit').BOOT_COMMIT,activationReady=null,profile=PROFILE,extensionWitness=null,lockWaitMs=1000,approvals=require('../agent/ownerApprovalStore').createOwnerApprovalStore({now}),processAlive=pid=>{try{process.kill(pid,0);return true}catch(e){return e.code!=='ESRCH'}}}={}){
+function buildUsageBudget({store,evidenceDir,now=Date.now,runtimeCommit=()=>require('../governance/bootCommit').BOOT_COMMIT,activationReady=null,reviewEntitlement=null,profile=PROFILE,extensionWitness=null,lockWaitMs=1000,approvals=require('../agent/ownerApprovalStore').createOwnerApprovalStore({now}),processAlive=pid=>{try{process.kill(pid,0);return true}catch(e){return e.code!=='ESRCH'}}}={}){
  if(!store?.lockRun)throw error('usage_store_required')
  if(!Number.isInteger(lockWaitMs)||lockWaitMs<0||lockWaitMs>1000)throw error('invalid_request')
  profile=structuredClone(profile)
  const dailyPolicy=require('./dailyDialoguePolicy').policy(profile)
  if(dailyPolicy&&isAcceptanceRoot(profile.id))throw error('usage_profile_not_allowed')
- if(!dailyPolicy&&hash(profile)!==hash(LOCAL_CODING_PROFILE)&&hash(profile)!==hash(LOCAL_BOUNDARY_PROFILE)&&hash(profile)!==hash(LOCAL_ACCEPTANCE_PROFILE)&&hash(profile)!==hash(PROFILE)&&hash(profile)!==hash(UNDERSTANDING_PROFILE)&&hash(profile)!==hash(ADVICE_PROFILE)&&hash(profile)!==hash(PRIORITY_PROFILE)&&hash(profile)!==hash(CONVERSATION_PROFILE)&&hash(profile)!==hash(GOAL_PROFILE)&&hash(profile)!==hash(CLARITY_PROFILE)&&hash(profile)!==hash(PLANNING_PROFILE)&&hash(profile)!==hash(CONTINUATION_PROFILE)&&hash(profile)!==hash(MARKDOWN_PROFILE)&&hash(profile)!==hash(DRAFT_PROFILE)&&hash(profile)!==hash(HANDOFF_PROFILE)&&hash(profile)!==hash(VERIFIER_PROFILE)&&hash(profile)!==hash(EDIT_PROFILE)&&hash(profile)!==hash(SCOPE_PROFILE)&&hash(profile)!==hash(LEARNING_PROFILE)&&hash(profile)!==hash(LATENCY_PROFILE)&&hash(profile)!==hash(MEMORY_ARBITRATION_PROFILE)&&hash(profile)!==hash(DELEGATION_LIST_PROFILE)&&hash(profile)!==hash(DELEGATION_RETEST_PROFILE)&&hash(profile)!==hash(SPEED_PROFILE)&&hash(profile)!==hash(FOREGROUND_PROFILE)&&hash(profile)!==hash(LEAN_PROFILE)&&hash(profile)!==hash(LOCK_RETEST_PROFILE)&&hash(profile)!==hash(ROSTER_EVIDENCE_PROFILE)&&hash(profile)!==hash(developmentProfile(profile.id))&&hash(profile)!==hash(localDevelopmentProfile(profile.id)))throw error('usage_profile_not_allowed')
+ const isSealedReview=hash(profile)===hash(registeredReview.profile)
+ if(!dailyPolicy&&!isSealedReview&&hash(profile)!==hash(LOCAL_CODING_PROFILE)&&hash(profile)!==hash(LOCAL_BOUNDARY_PROFILE)&&hash(profile)!==hash(LOCAL_ACCEPTANCE_PROFILE)&&hash(profile)!==hash(PROFILE)&&hash(profile)!==hash(UNDERSTANDING_PROFILE)&&hash(profile)!==hash(ADVICE_PROFILE)&&hash(profile)!==hash(PRIORITY_PROFILE)&&hash(profile)!==hash(CONVERSATION_PROFILE)&&hash(profile)!==hash(GOAL_PROFILE)&&hash(profile)!==hash(CLARITY_PROFILE)&&hash(profile)!==hash(PLANNING_PROFILE)&&hash(profile)!==hash(CONTINUATION_PROFILE)&&hash(profile)!==hash(MARKDOWN_PROFILE)&&hash(profile)!==hash(DRAFT_PROFILE)&&hash(profile)!==hash(HANDOFF_PROFILE)&&hash(profile)!==hash(VERIFIER_PROFILE)&&hash(profile)!==hash(EDIT_PROFILE)&&hash(profile)!==hash(SCOPE_PROFILE)&&hash(profile)!==hash(LEARNING_PROFILE)&&hash(profile)!==hash(LATENCY_PROFILE)&&hash(profile)!==hash(MEMORY_ARBITRATION_PROFILE)&&hash(profile)!==hash(DELEGATION_LIST_PROFILE)&&hash(profile)!==hash(DELEGATION_RETEST_PROFILE)&&hash(profile)!==hash(SPEED_PROFILE)&&hash(profile)!==hash(FOREGROUND_PROFILE)&&hash(profile)!==hash(LEAN_PROFILE)&&hash(profile)!==hash(LOCK_RETEST_PROFILE)&&hash(profile)!==hash(ROSTER_EVIDENCE_PROFILE)&&hash(profile)!==hash(developmentProfile(profile.id))&&hash(profile)!==hash(localDevelopmentProfile(profile.id)))throw error('usage_profile_not_allowed')
  const isRegisteredLocal=profile.identity==='owner-local-repository-repair:'+profile.id,localPolicy=dailyPolicy||localAcceptance.forProfile(profile.id)||(isRegisteredLocal?localAcceptance.registeredPolicy(profile):null),isLocal=localPolicy!==null
  const predecessors=isLocal&&!dailyPolicy&&!isRegisteredLocal&&profile.id!==LOCAL_CODING_PROFILE.id?[LATENCY_PROFILE,MEMORY_ARBITRATION_PROFILE,DELEGATION_LIST_PROFILE,DELEGATION_RETEST_PROFILE,SPEED_PROFILE,FOREGROUND_PROFILE,LEAN_PROFILE,LOCK_RETEST_PROFILE,ROSTER_EVIDENCE_PROFILE]:profile.id===ROSTER_EVIDENCE_PROFILE.id?[LATENCY_PROFILE,MEMORY_ARBITRATION_PROFILE,DELEGATION_LIST_PROFILE,DELEGATION_RETEST_PROFILE,SPEED_PROFILE,FOREGROUND_PROFILE,LEAN_PROFILE,LOCK_RETEST_PROFILE]:profile.id===LOCK_RETEST_PROFILE.id?[LATENCY_PROFILE,MEMORY_ARBITRATION_PROFILE,DELEGATION_LIST_PROFILE,DELEGATION_RETEST_PROFILE,SPEED_PROFILE,FOREGROUND_PROFILE,LEAN_PROFILE]:profile.id===LEAN_PROFILE.id?[LATENCY_PROFILE,MEMORY_ARBITRATION_PROFILE,DELEGATION_LIST_PROFILE,DELEGATION_RETEST_PROFILE,SPEED_PROFILE,FOREGROUND_PROFILE]:profile.id===FOREGROUND_PROFILE.id?[LATENCY_PROFILE,MEMORY_ARBITRATION_PROFILE,DELEGATION_LIST_PROFILE,DELEGATION_RETEST_PROFILE,SPEED_PROFILE]:profile.id===SPEED_PROFILE.id?[LATENCY_PROFILE,MEMORY_ARBITRATION_PROFILE,DELEGATION_LIST_PROFILE,DELEGATION_RETEST_PROFILE]:profile.id===DELEGATION_RETEST_PROFILE.id?[LATENCY_PROFILE,MEMORY_ARBITRATION_PROFILE,DELEGATION_LIST_PROFILE]:profile.id===DELEGATION_LIST_PROFILE.id?[LATENCY_PROFILE,MEMORY_ARBITRATION_PROFILE]:profile.id===MEMORY_ARBITRATION_PROFILE.id?[LATENCY_PROFILE]:[],independent=!!dailyPolicy||predecessors.length>0||profile.id===LOCAL_CODING_PROFILE.id||isRegisteredLocal
  let verifiedLocalParents=null
@@ -202,6 +205,7 @@ function buildUsageBudget({store,evidenceDir,now=Date.now,runtimeCommit=()=>requ
  }
  function statusUnlocked(r){return{rootId:r.id,extension:structuredClone(r.extension),helperLimit:10,modelsSent:0}}
  function handle(actor,b){if(actor?.id!=='owner'||actor.role!=='owner')throw error('owner_required');if(!validInput(b))throw error('invalid_request');if(b.op==='usage_status')return{budget:status()}
+  if(isSealedReview)throw error('usage_operation_not_allowed')
   if(b.op==='usage_local_acceptance_activate'&&!isLocal||b.op==='usage_acceptance_activate'&&isLocal)throw error('usage_profile_not_allowed')
   if(b.op==='usage_acceptance_activate'&&!independent)throw error('usage_profile_not_allowed')
   if(independent&&b.op==='usage_activate')throw error('usage_operation_not_allowed')
@@ -252,6 +256,12 @@ function buildUsageBudget({store,evidenceDir,now=Date.now,runtimeCommit=()=>requ
   })
  }
  function reserve(kind,input={},attemptId=crypto.randomUUID()){
+  if(isSealedReview){
+   const session=context.getStore()?.approvedReview
+   if(!session||!session.isAuthenticated()||input[reviewedWire]!==true||kind!=='helper'||now()<session.issued||now()>=session.expires||
+      performance.now()-session.monotonic>=session.expires-session.issued||runtimeCommit()!==session.boot||!activationReady?.()||entitlementHash(session.boot)!==session.entitlement)
+    throw error('usage_binding_conflict')
+  }
   const s=context.getStore()?.scope,r=load();if(!s&&(!r||r.state!=='active')){if(isLocal&&r&&r.state!=='closed')throw error('usage_run_not_active');return null};if(!s)throw error('usage_scope_required');if(!['helper','website'].includes(kind)||!ID.test(attemptId||''))throw error('invalid_request');if(kind==='helper'&&!acceptsModel(input))throw rejection('usage_model_not_allowed')
   const blocked=assertScope(r,s).nativeBlocked;if(blocked)throw error(blocked)
   change(row=>{assertScope(row,s);let localFields={};if(isLocal)try{localFields=localPolicy.reserve(row,s,input,kind,now(),runtimeCommit())}catch(e){row.turns.find(t=>t.id===s.turnId).blocked=e.code;save(row,'local_refused',{turnId:s.turnId,code:e.code});throw e};if(row.attempts.some(a=>a.id===attemptId))throw error('usage_attempt_replayed');const allocation=kind==='helper'&&row.extension?extension.assertDispatch(row,extensionWitness,context.getStore()?.allocation,now(),input):{},cap=row.limits[kind]+(kind==='helper'&&row.extension?2:0);if(row.attempts.filter(a=>a.kind===kind).length>=cap){row.turns.find(t=>t.id===s.turnId).blocked='usage_limit_reached';save(row,'limit_refused',{kind,turnId:s.turnId});throw error('usage_limit_reached')}row.attempts.push({id:attemptId,kind,turnId:s.turnId,childId:s.childId,hostPid:process.pid,model:input.model||null,effort:input.effort||null,...allocation,...localFields,state:'reserved',reservedAt:new Date(now()).toISOString()});save(row,'reserved',{attemptId,kind,turnId:s.turnId})})
@@ -287,7 +297,71 @@ function buildUsageBudget({store,evidenceDir,now=Date.now,runtimeCommit=()=>requ
    save(row,'owner_pause_requested')
   })
  }
- const api={pauseDaily,enterDailyTurn,stopOnFailure,acceptsModel,handle,status,readStatus,enterTurn,finishTurn,withScope,withAllocation,childScope,finishChild,capture,reserve,encode,withHeader,rejection,nativeRejection,turnFailure,setActivationWitness:fn=>{activationReady=fn},isActive:()=>load()?.state==='active'}
+ // Available only on the single registered native order. Generic activation and resumption are refused.
+ // Supplied only by the trusted native host. A positive login status alone
+ // cannot establish that the account is confined to subscription usage.
+ function entitlementHash(boot){
+  const proof=reviewEntitlement?.(), t=now()
+  if(!proof||proof.boot!==boot||proof.provider!=='claude.ai'||proof.extraUsageDisabled!==true||
+     !Number.isSafeInteger(proof.checkedAt)||!Number.isSafeInteger(proof.expiresAt)||
+     proof.checkedAt>t||proof.expiresAt<=t||proof.expiresAt-proof.checkedAt>600000||
+     !/^[a-f0-9]{64}$/.test(proof.accountSha256)||!/^[a-f0-9]{64}$/.test(proof.evidenceSha256))throw error('usage_binding_conflict')
+  return hash({boot,provider:proof.provider,checkedAt:proof.checkedAt,expiresAt:proof.expiresAt,evidenceSha256:proof.evidenceSha256,accountSha256:proof.accountSha256,extraUsageDisabled:true})
+ }
+ function prepareReview(actor){
+  if(!isSealedReview||actor?.id!=='owner'||actor.role!=='owner')throw error('owner_required')
+  if(!activationReady?.()||load())throw error('usage_binding_conflict')
+  const boot=runtimeCommit()
+  if(!/^[a-f0-9]{40}$/.test(boot))throw error('usage_binding_conflict')
+  const material={...registeredReview.order,boot,profileHash,entitlement:entitlementHash(boot)}
+  const id=crypto.randomUUID(),sessionId=approvals.createSession(),orderHash=hash(material)
+  const seal=approvals.seal({workOrder:{approvalId:id,hash:orderHash,material},proposalId:profile.id})
+  if(!seal.ok)throw error('approval_unavailable')
+  const nonce=approvals.issueNonce({approvalId:id,workOrderHash:orderHash,sessionId})
+  return {id,sessionId,nonce,hash:orderHash,material,expires:seal.record.expiresAt}
+ }
+ async function runApprovedReview(ticket,confirmation,emptyDirectory,work){
+  const sealed=approvals.loadSealed(ticket.id)
+  const confirmationLine='AUTHORIZE PR251 REVIEW '+ticket.hash+' '+ticket.nonce
+  const displayedHash=confirmation===confirmationLine?ticket.hash:''
+  if(!isSealedReview||!approvals.validSession(ticket.sessionId)||
+     !approvals.consumeNonce({nonce:ticket.nonce,approvalId:ticket.id,displayedHash,sessionId:ticket.sessionId}).ok||
+     !sealed.ok||!activationReady?.())throw error('approval_unavailable')
+  const {material}=sealed.record.workOrder,issued=now(),expires=sealed.record.expiresAt
+  if(hash(material)!==ticket.hash||hash({...registeredReview.order,boot:runtimeCommit(),profileHash,entitlement:entitlementHash(runtimeCommit())})!==ticket.hash||
+     issued<sealed.record.sealedAt||issued>=expires)throw error('usage_binding_conflict')
+  const id=profile.id,requestId=ticket.id
+  const scope=Object.freeze({rootId:id,turnId:id,conversationId:id,requestId,childId:null})
+  const monotonic=performance.now()
+  let metadataChecked=false, authenticated=false
+  function checkMetadata(){
+   if(metadataChecked||now()<issued||now()>=expires||performance.now()-monotonic>=expires-issued||
+      !activationReady?.()||runtimeCommit()!==material.boot||entitlementHash(material.boot)!==material.entitlement)
+    throw error('usage_binding_conflict')
+   metadataChecked=true
+   let consumed=false
+   return auth=>{
+    if(consumed)throw error('usage_binding_conflict')
+    consumed=true
+    const email=typeof auth?.email==='string'?auth.email.trim().toLowerCase():''
+    if(authenticated || !email || auth.loggedIn!==true || auth.authMethod!=='claude.ai' ||
+       auth.apiProvider!=='firstParty' || entitlementHash(material.boot)!==material.entitlement ||
+       registeredReview.digest(email)!==reviewEntitlement().accountSha256)throw error('usage_binding_conflict')
+    authenticated=true
+   }
+  }
+  const approvedReview=Object.freeze({issued,expires,boot:material.boot,entitlement:material.entitlement,monotonic,emptyDirectory,checkMetadata,isAuthenticated:()=>authenticated})
+  change(old=>{
+   if(old)throw error('usage_attempt_replayed')
+   const row={id,identity:profile.identity,profileHash,limits:{...limits},state:'active',
+     turns:[{id,conversationId:id,requestId,entered:true,finished:false,hostPid:process.pid}],
+     children:[],attempts:[],timeline:[],approvalHash:ticket.hash}
+   save(row,'owner_approved_exact_review',{approvalId:requestId,payload:material.payload,expires})
+  })
+  try{return await context.run({service:api,scope,approvedReview},work)}
+  finally{change(row=>{row.turns[0].finished=true;row.state='closed';save(row,'review_closed')})}
+ }
+ const api={...(isSealedReview?{prepareReview,runApprovedReview}:{}),pauseDaily,enterDailyTurn,stopOnFailure,acceptsModel,handle,status,readStatus,enterTurn,finishTurn,withScope,withAllocation,childScope,finishChild,capture,reserve,encode,withHeader,rejection,nativeRejection,turnFailure,setActivationWitness:fn=>{activationReady=fn},isActive:()=>load()?.state==='active'}
  return{api,readLedger:validatedParents=>load(true,validatedParents)}
 }
 // A long-lived Bridge and backend resolve the same durable selection on every
@@ -353,6 +427,18 @@ function withClaudeSelection(input,resolvedModel,fn){
  if(!service().acceptsModel(input)||!same&&!alias)throw service().nativeRejection('usage_model_not_allowed')
  return context.run({...c,nativeSelection:Object.freeze({requested:Object.freeze({model:input.model,effort:input.effort}),model,effort:input.effort})},fn)
 }
+function claimReviewMetadata(cwd){
+ const session=context.getStore()?.approvedReview
+ if(!session||currentScope()?.rootId!==registeredReview.ID)throw error('usage_scope_required')
+ registeredReview.validateDirectory(cwd,session.emptyDirectory)
+ return session.checkMetadata()
+}
+function claimRepositoryReview(args,options){
+ const session=context.getStore()?.approvedReview
+ if(!session||currentScope()?.rootId!==registeredReview.ID)throw error('usage_scope_required')
+ registeredReview.validateWire(args,options,session.emptyDirectory)
+ return nativePermit('helper',{model:registeredReview.order.model,effort:registeredReview.order.effort,[reviewedWire]:true})
+}
 function nativePermit(kind,input){
  const c=context.getStore(),native={model:normalizedModel(input.model),effort:input.effort},binding=kind==='helper'?c?.nativeSelection:null
  if(binding&&(native.model!==binding.model||native.effort!==binding.effort))throw service().nativeRejection('usage_model_not_allowed')
@@ -366,4 +452,4 @@ function blockAPI(){if(currentScope()||service().isActive())throw service().reje
 // Interactive coding CLIs can make internal turns the host cannot meter. They
 // cannot be started in this fixed, read-only conversation acceptance window.
 function blockInteractiveWorker(){if(currentScope()||service().isActive())throw service().rejection('usage_operation_not_allowed')}
-module.exports={LOCAL_CODING_PROFILE,LOCAL_BOUNDARY_PROFILE,LOCAL_ACCEPTANCE_PROFILE,PROFILE,UNDERSTANDING_PROFILE,ADVICE_PROFILE,PRIORITY_PROFILE,CONVERSATION_PROFILE,GOAL_PROFILE,CLARITY_PROFILE,PLANNING_PROFILE,CONTINUATION_PROFILE,MARKDOWN_PROFILE,DRAFT_PROFILE,HANDOFF_PROFILE,VERIFIER_PROFILE,EDIT_PROFILE,SCOPE_PROFILE,LEARNING_PROFILE,LATENCY_PROFILE,MEMORY_ARBITRATION_PROFILE,DELEGATION_LIST_PROFILE,DELEGATION_RETEST_PROFILE,SPEED_PROFILE,FOREGROUND_PROFILE,LEAN_PROFILE,LOCK_RETEST_PROFILE,ROSTER_EVIDENCE_PROFILE,isAcceptanceRoot,developmentProfile,localDevelopmentProfile,ERRORS,validInput,createUsageBudget,createIndependentAcceptanceEntry,ownerDirectory,owner,service,currentScope,currentHeader,observe,withClaudeSelection,nativePermit,guardRPC,withRPCBudget,blockAPI,blockInteractiveWorker}
+module.exports={claimReviewMetadata,claimRepositoryReview,LOCAL_CODING_PROFILE,LOCAL_BOUNDARY_PROFILE,LOCAL_ACCEPTANCE_PROFILE,PROFILE,UNDERSTANDING_PROFILE,ADVICE_PROFILE,PRIORITY_PROFILE,CONVERSATION_PROFILE,GOAL_PROFILE,CLARITY_PROFILE,PLANNING_PROFILE,CONTINUATION_PROFILE,MARKDOWN_PROFILE,DRAFT_PROFILE,HANDOFF_PROFILE,VERIFIER_PROFILE,EDIT_PROFILE,SCOPE_PROFILE,LEARNING_PROFILE,LATENCY_PROFILE,MEMORY_ARBITRATION_PROFILE,DELEGATION_LIST_PROFILE,DELEGATION_RETEST_PROFILE,SPEED_PROFILE,FOREGROUND_PROFILE,LEAN_PROFILE,LOCK_RETEST_PROFILE,ROSTER_EVIDENCE_PROFILE,isAcceptanceRoot,developmentProfile,localDevelopmentProfile,ERRORS,validInput,createUsageBudget,createIndependentAcceptanceEntry,ownerDirectory,owner,service,currentScope,currentHeader,observe,withClaudeSelection,nativePermit,guardRPC,withRPCBudget,blockAPI,blockInteractiveWorker}
